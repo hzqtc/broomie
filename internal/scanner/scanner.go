@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -254,7 +255,6 @@ func buildScannerTasks(homeDir string) []scannerTask {
 			description: "Leftover system updates",
 			scanner: &pathScannerWithFilter{
 				paths: []string{
-					"/Library/Updates",
 					"/macOS Install Data",
 					filepath.Join(homeDir, "Library", "InstallerSandboxes"),
 					filepath.Join(homeDir, "Library", "iTunes", "iPhone Software Updates"),
@@ -526,6 +526,9 @@ func (s *pathScannerWithFilter) processEntry(path string, entry fs.DirEntry, dir
 		log.Printf("failed to stat path %s: %v", path, err)
 		return nil
 	}
+	if isSIPProtected(info) {
+		return nil
+	}
 
 	var size uint64
 	if info.IsDir() {
@@ -581,6 +584,9 @@ func (s *targetPathScanner) scan() []*ScanResult {
 		info, err := os.Lstat(p)
 		if err != nil {
 			log.Printf("failed to stat target %s: %v", p, err)
+			continue
+		}
+		if isSIPProtected(info) {
 			continue
 		}
 		var size uint64
@@ -683,4 +689,13 @@ func parseDuLine(line string) (uint64, string, bool) {
 		return 0, "", false
 	}
 	return kb * 1024, fullPath, true
+}
+
+const sfRestricted = 0x00080000 // macOS SIP restricted flag (SF_RESTRICTED)
+
+func isSIPProtected(info fs.FileInfo) bool {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return stat.Flags&sfRestricted != 0
+	}
+	return false
 }
