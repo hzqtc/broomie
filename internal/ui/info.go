@@ -4,20 +4,64 @@ import (
 	"broomie/internal/scanner"
 	"fmt"
 	"strings"
+	"syscall"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dustin/go-humanize"
 )
 
-type InfoPanelModel struct {
-	selection []*scanner.ScanResult
+const (
+	defaultStorageBarWidth = 40
+	minStorageBarWidth     = 10
+	maxStorageBarWidth     = 80
+)
+
+type diskUsage struct {
+	total uint64
+	used  uint64
 }
 
-var infoPanelStyle = lipgloss.NewStyle().
-	Padding(1 /* vertical */, 2 /* horizontal */)
+type InfoPanelModel struct {
+	selection []*scanner.ScanResult
+	disk      diskUsage
+	width     int
+}
+
+var (
+	infoPanelStyle = lipgloss.NewStyle().
+			Padding(1 /* vertical */, 2 /* horizontal */)
+
+	usedBarStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#E0E0E0"))
+
+	freeingBarStyle = lipgloss.NewStyle().
+			Foreground(highlightColor)
+
+	freeBarStyle = lipgloss.NewStyle().
+			Foreground(borderColor)
+)
 
 func NewInfoPanelModel() InfoPanelModel {
-	return InfoPanelModel{}
+	return InfoPanelModel{
+		disk: getDiskUsage("/"),
+	}
+}
+
+func getDiskUsage(path string) diskUsage {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return diskUsage{}
+	}
+	total := stat.Blocks * uint64(stat.Bsize)
+	avail := stat.Bavail * uint64(stat.Bsize)
+	var used uint64
+	if total > avail {
+		used = total - avail
+	}
+	return diskUsage{
+		total: total,
+		used:  used,
+	}
 }
 
 func (m *InfoPanelModel) SetSelection(results []*scanner.ScanResult) {
@@ -25,7 +69,56 @@ func (m *InfoPanelModel) SetSelection(results []*scanner.ScanResult) {
 }
 
 func (m *InfoPanelModel) SetWidth(w int) {
-	infoPanelStyle = infoPanelStyle.Width(w)
+	m.width = w
+}
+
+func computeStorageBarWidth(panelWidth, reservedWidth int) int {
+	if panelWidth <= 0 {
+		return defaultStorageBarWidth
+	}
+	available := panelWidth - infoPanelStyle.GetHorizontalFrameSize() - reservedWidth
+	if available < minStorageBarWidth {
+		return minStorageBarWidth
+	}
+	if available > maxStorageBarWidth {
+		return maxStorageBarWidth
+	}
+	return available
+}
+
+func renderStorageBar(total, used, freeing uint64, width int) string {
+	if total == 0 || width <= 0 {
+		return ""
+	}
+	if used > total {
+		used = total
+	}
+	if freeing > used {
+		freeing = used
+	}
+
+	usedSlots := int(float64(used) / float64(total) * float64(width))
+	if used > 0 && usedSlots == 0 {
+		usedSlots = 1
+	}
+	if usedSlots > width {
+		usedSlots = width
+	}
+
+	freeingSlots := int(float64(freeing) / float64(total) * float64(width))
+	if freeing > 0 && freeingSlots == 0 {
+		freeingSlots = 1
+	}
+	if freeingSlots > usedSlots {
+		freeingSlots = usedSlots
+	}
+
+	remainingUsedSlots := usedSlots - freeingSlots
+	freeSlots := width - usedSlots
+
+	return usedBarStyle.Render(strings.Repeat("▰", remainingUsedSlots)) +
+		freeingBarStyle.Render(strings.Repeat("▰", freeingSlots)) +
+		freeBarStyle.Render(strings.Repeat("▱", freeSlots))
 }
 
 func (m InfoPanelModel) View() string {
@@ -33,6 +126,11 @@ func (m InfoPanelModel) View() string {
 	for _, r := range m.selection {
 		totalSize += r.Size
 	}
+	itemWord := "items"
+	if len(m.selection) == 1 {
+		itemWord = "item"
+	}
+
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf(
 		"%s quit | %s quit and print | %s/%s change sort column | %s change sort direction | %s toggle selection | %s select all | %s unselect all\n",
@@ -45,10 +143,32 @@ func (m InfoPanelModel) View() string {
 		keyStyle.Render("a"),
 		keyStyle.Render("A"),
 	))
-	sb.WriteString(fmt.Sprintf(
-		"Selected: %s directories freeing up %s\n",
-		keyStyle.Render(fmt.Sprintf("%d", len(m.selection))),
-		keyStyle.Render(humanize.Bytes(totalSize)),
-	))
-	return infoPanelStyle.Render(sb.String())
+
+	if m.disk.total > 0 {
+		prefix := "Storage: "
+		suffix := fmt.Sprintf(
+			" %s / %s used | Selected: %s %s (freeing %s)",
+			usedBarStyle.Render(humanize.Bytes(m.disk.used)),
+			humanize.Bytes(m.disk.total),
+			keyStyle.Render(fmt.Sprintf("%d", len(m.selection))),
+			itemWord,
+			keyStyle.Render(humanize.Bytes(totalSize)),
+		)
+		barWidth := computeStorageBarWidth(m.width, lipgloss.Width(prefix)+lipgloss.Width(suffix))
+		bar := renderStorageBar(m.disk.total, m.disk.used, totalSize, barWidth)
+		sb.WriteString(prefix + bar + suffix + "\n")
+	} else {
+		sb.WriteString(fmt.Sprintf(
+			"Selected: %s %s (freeing %s)\n",
+			keyStyle.Render(fmt.Sprintf("%d", len(m.selection))),
+			itemWord,
+			keyStyle.Render(humanize.Bytes(totalSize)),
+		))
+	}
+
+	style := infoPanelStyle
+	if m.width > 0 {
+		style = style.Width(m.width)
+	}
+	return style.Render(sb.String())
 }

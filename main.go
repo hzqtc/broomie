@@ -10,6 +10,7 @@ import (
 	"broomie/internal/model"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/pflag"
 )
 
@@ -43,12 +44,31 @@ func main() {
 	// Send log output to the file
 	log.SetOutput(f)
 
+	// Render TUI and lipgloss styles to stderr so stdout stays clean for piping.
+	lipgloss.SetDefaultRenderer(lipgloss.NewRenderer(os.Stderr))
+
 	// The WithAltScreen() option provides a full-screen TUI experience.
-	p := tea.NewProgram(model.InitialModel(), tea.WithAltScreen())
+	p := tea.NewProgram(model.InitialModel(), tea.WithAltScreen(), tea.WithOutput(os.Stderr))
 	if m, err := p.Run(); err != nil {
-		fmt.Printf("Alas, there's been an error: %v", err)
+		fmt.Fprintf(os.Stderr, "Alas, there's been an error: %v\n", err)
 		os.Exit(1)
-	} else if appModel, ok := m.(model.Model); ok {
-		fmt.Printf("%s\n", strings.Join(appModel.Output, "\n"))
+	} else if appModel, ok := m.(model.Model); ok && len(appModel.Output) > 0 {
+		escaped := make([]string, len(appModel.Output))
+		for i, p := range appModel.Output {
+			escaped[i] = escapeWhitespace(p)
+		}
+		fmt.Printf("%s\n", strings.Join(escaped, "\n"))
 	}
+}
+
+func escapeWhitespace(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			sb.WriteByte('\\')
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
 }

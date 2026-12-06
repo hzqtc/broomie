@@ -1,13 +1,13 @@
 package scanner
 
 import (
-	"fmt"
+	"bytes"
+	"encoding/xml"
 	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,8 +18,13 @@ type Reason string
 
 const (
 	Cache              Reason = "Cache"
+	AppCache           Reason = "App Cache"
+	DevCache           Reason = "Dev Cache"
 	Log                Reason = "Log"
 	Temp               Reason = "Temporary Files"
+	Trash              Reason = "Trash"
+	Installer          Reason = "Installer"
+	MailDownloads      Reason = "Mail Downloads"
 	DeletedAppData     Reason = "Deleted App Data"
 	LeftOverUpdateData Reason = "Leftover Update Data"
 	IphoneBackup       Reason = "iPhone Backup"
@@ -35,37 +40,45 @@ type ScanResult struct {
 	Reason       Reason
 }
 
+const (
+	size10M = 10 * 1024 * 1024
+	size1M  = 1024 * 1024
+	size1K  = 1024
+)
+
+type scanner interface {
+	scan() []*ScanResult
+}
+
+type scannerTask struct {
+	scanner     scanner
+	description string
+}
+
 func ScanForJunk(progress *ScanProgress) []*ScanResult {
-	scanners := []scanner{
-		&cacheScanner,
-		&logScanner,
-		&tempScanner,
-		&deletedAppDataScanner,
-		&leftOverUpdateDataScanner,
-		&iphoneBackupScanner,
-		&xcodeCacheScanner,
-		&xcodeSimulatorScanner,
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("failed to get user's home dir: %v", err)
+		return nil
 	}
-	progress.AddTask(&cacheScanner, "System & application cache")
-	progress.AddTask(&logScanner, "System & application logs")
-	progress.AddTask(&tempScanner, "Temporary files")
-	progress.AddTask(&deletedAppDataScanner, "Deleted application left over data")
-	progress.AddTask(&leftOverUpdateDataScanner, "Left over system updates")
-	progress.AddTask(&iphoneBackupScanner, "iPhone backup")
-	progress.AddTask(&xcodeCacheScanner, "XCode derived data & cache")
-	progress.AddTask(&xcodeSimulatorScanner, "XCode simulator")
+
+	tasks := buildScannerTasks(homeDir)
+	for _, t := range tasks {
+		progress.AddTask(t.scanner, t.description)
+	}
 
 	results := []*ScanResult{}
 	var wg sync.WaitGroup
-	ch := make(chan []*ScanResult)
+	ch := make(chan []*ScanResult, len(tasks))
 
-	for _, s := range scanners {
+	for _, t := range tasks {
 		wg.Add(1)
 		go func(s scanner) {
 			defer wg.Done()
-			ch <- s.scan()
+			res := s.scan()
 			progress.CompleteTask(s)
-		}(s)
+			ch <- res
+		}(t.scanner)
 	}
 
 	go func() {
@@ -80,119 +93,235 @@ func ScanForJunk(progress *ScanProgress) []*ScanResult {
 	return results
 }
 
-type scanner interface {
-	scan() []*ScanResult
+func buildScannerTasks(homeDir string) []scannerTask {
+	goModCache := os.Getenv("GOMODCACHE")
+	if goModCache == "" {
+		goModCache = filepath.Join(homeDir, "go", "pkg", "mod")
+	}
+
+	return []scannerTask{
+		{
+			description: "System & application cache",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Library", "Caches"),
+					filepath.Join(homeDir, ".cache"),
+					"/Library/Caches",
+				},
+				filters: []filter{
+					sizeFilter(size10M),
+					prefixExclusionFilter("com.apple."), // Exclude Apple built-in apps
+				},
+				reason: Cache,
+			},
+		},
+		{
+			description: "Sandboxed & Electron app caches",
+			scanner: &targetPathScanner{
+				patterns: []string{
+					// Sandboxed Mac App Store & Group Container caches
+					filepath.Join(homeDir, "Library", "Containers", "*", "Data", "Library", "Caches"),
+					filepath.Join(homeDir, "Library", "Group Containers", "*", "Library", "Caches"),
+					// Electron / Chromium app caches stored in Application Support
+					filepath.Join(homeDir, "Library", "Application Support", "*", "Cache"),
+					filepath.Join(homeDir, "Library", "Application Support", "*", "CachedData"),
+					filepath.Join(homeDir, "Library", "Application Support", "*", "Code Cache"),
+					filepath.Join(homeDir, "Library", "Application Support", "*", "GPUCache"),
+					filepath.Join(homeDir, "Library", "Application Support", "*", "DawnCache"),
+					filepath.Join(homeDir, "Library", "Application Support", "*", "Service Worker", "CacheStorage"),
+					filepath.Join(homeDir, "Library", "Application Support", "Code", "CachedExtensionVSIXs"),
+					filepath.Join(homeDir, "Library", "Application Support", "Code", "CachedProfilesData"),
+				},
+				filters: []filter{
+					sizeFilter(size10M),
+					containerPrefixExclusionFilter("com.apple."),
+				},
+				reason: AppCache,
+			},
+		},
+		{
+			description: "Developer & package manager caches",
+			scanner: &targetPathScanner{
+				patterns: []string{
+					// JS / Node
+					filepath.Join(homeDir, ".npm", "_cacache"),
+					filepath.Join(homeDir, "Library", "pnpm", "store"),
+					filepath.Join(homeDir, ".yarn", "cache"),
+					filepath.Join(homeDir, ".bun", "install", "cache"),
+					// Go
+					filepath.Join(goModCache, "cache"),
+					// Rust
+					filepath.Join(homeDir, ".cargo", "registry", "cache"),
+					filepath.Join(homeDir, ".cargo", "registry", "src"),
+					filepath.Join(homeDir, ".cargo", "git", "checkouts"),
+					// Java / Android
+					filepath.Join(homeDir, ".gradle", "caches"),
+					filepath.Join(homeDir, ".m2", "repository"),
+					filepath.Join(homeDir, "Library", "Android", "sdk", ".downloadIntermediates"),
+					// Python / Ruby
+					filepath.Join(homeDir, ".conda", "pkgs"),
+					filepath.Join(homeDir, ".pyenv", "cache"),
+					filepath.Join(homeDir, ".gem", "specs"),
+				},
+				filters: []filter{
+					sizeFilter(size10M),
+				},
+				reason: DevCache,
+			},
+		},
+		{
+			description: "System & application logs",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Library", "Logs"),
+					"/Library/Logs",
+					filepath.Join(homeDir, "Library", "Application Support", "CrashReporter"),
+				},
+				filters: []filter{
+					sizeFilter(size1M),
+				},
+				reason: Log,
+			},
+		},
+		{
+			description: "Temporary files",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					"/private/tmp",
+					"/private/var/tmp",
+				},
+				filters: []filter{
+					sizeFilter(size1M),
+				},
+				reason: Temp,
+			},
+		},
+		{
+			description: "User trash",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, ".Trash"),
+				},
+				filters: []filter{
+					sizeFilter(size1K),
+				},
+				reason: Trash,
+			},
+		},
+		{
+			description: "Downloaded installers",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Downloads"),
+				},
+				filters: []filter{
+					extensionFilter(".dmg", ".pkg"),
+					sizeFilter(size1M),
+				},
+				reason: Installer,
+			},
+		},
+		{
+			description: "Mail attachment downloads",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Library", "Containers", "com.apple.mail", "Data", "Library", "Mail Downloads"),
+				},
+				filters: []filter{
+					sizeFilter(size1M),
+				},
+				reason: MailDownloads,
+			},
+		},
+		{
+			description: "Deleted application leftover data",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Library", "Application Support"),
+					filepath.Join(homeDir, "Library", "Containers"),
+					filepath.Join(homeDir, "Library", "Saved Application State"),
+					filepath.Join(homeDir, "Library", "Preferences"),
+				},
+				filters: []filter{
+					sizeFilter(size1K),
+					prefixExclusionFilter("com.apple."), // Exclude Apple built-in apps
+					deletedAppDataFilter(homeDir),       // Only keep app data of deleted apps
+				},
+				reason: DeletedAppData,
+			},
+		},
+		{
+			description: "Leftover system updates",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					"/Library/Updates",
+					"/macOS Install Data",
+					filepath.Join(homeDir, "Library", "InstallerSandboxes"),
+					filepath.Join(homeDir, "Library", "iTunes", "iPhone Software Updates"),
+				},
+				reason: LeftOverUpdateData,
+			},
+		},
+		{
+			description: "iPhone backup",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Library", "Application Support", "MobileSync", "Backup"),
+				},
+				reason: IphoneBackup,
+			},
+		},
+		{
+			description: "Xcode derived data, device support & cache",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "DerivedData"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "DocumentationCache"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "DocumentationIndex"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "iOS DeviceSupport"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "watchOS DeviceSupport"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "tvOS DeviceSupport"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "visionOS DeviceSupport"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "Products"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "UserData", "Previews"),
+					filepath.Join(homeDir, "Library", "Developer", "Xcode", "Archives"),
+				},
+				filters: []filter{
+					sizeFilter(size1M),
+				},
+				reason: XcodeCache,
+			},
+		},
+		{
+			description: "Xcode simulator devices & caches",
+			scanner: &pathScannerWithFilter{
+				paths: []string{
+					filepath.Join(homeDir, "Library", "Developer", "CoreSimulator", "Devices"),
+					filepath.Join(homeDir, "Library", "Developer", "CoreSimulator", "Caches"),
+				},
+				filters: []filter{
+					sizeFilter(size1M),
+				},
+				reason: XcodeSimulator,
+			},
+		},
+	}
 }
-
-var homeDir = func() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		panic(fmt.Sprintf("failed to get user's home dir: %v", err))
-	}
-	return homeDir
-}()
-
-const (
-	size10M = 10 * 1024 * 1024
-	size1M  = 1024 * 1024
-	size1K  = 1024
-)
-
-var (
-	cacheScanner = pathScannerWithFilter{
-		paths: []string{
-			filepath.Join(homeDir, "Library", "Caches"),
-			filepath.Join(homeDir, ".cache"),
-		},
-		filters: []filter{
-			sizeFilter(size10M),
-			prefixExclusionFilter("com.apple."), // Exclude apple built-in apps
-		},
-		reason: Cache,
-	}
-
-	logScanner = pathScannerWithFilter{
-		paths: []string{
-			filepath.Join(homeDir, "Library", "Logs"),
-		},
-		filters: []filter{
-			sizeFilter(size1M),
-		},
-		reason: Log,
-	}
-
-	tempScanner = pathScannerWithFilter{
-		paths: []string{
-			"/tmp",
-			"/private/var/tmp/",
-		},
-		filters: []filter{
-			sizeFilter(size1M),
-		},
-		reason: Temp,
-	}
-
-	deletedAppDataScanner = pathScannerWithFilter{
-		paths: []string{
-			filepath.Join(homeDir, "Library", "Application Support"),
-			filepath.Join(homeDir, "Library", "Containers"),
-			filepath.Join(homeDir, "Library", "Saved Application State"),
-			filepath.Join(homeDir, "Library", "Preferences"),
-		},
-		filters: []filter{
-			sizeFilter(size1K),
-			prefixExclusionFilter("com.apple."), // Exclude apple built-in apps
-			deletedAppDataFilter(),              // Only keep app data of deleted apps
-		},
-		reason: DeletedAppData,
-	}
-
-	leftOverUpdateDataScanner = pathScannerWithFilter{
-		paths: []string{
-			"/Library/Updates/",
-			"/macOS Install Data/",
-			filepath.Join(homeDir, "Library", "InstallerSandboxes"),
-			filepath.Join(homeDir, "Library", "iTunes", "iPhone Software Updates"),
-		},
-		reason: LeftOverUpdateData,
-	}
-
-	iphoneBackupScanner = pathScannerWithFilter{
-		paths: []string{
-			filepath.Join(homeDir, "Library", "Application Support", "MobileSync", "Backup"),
-		},
-		reason: IphoneBackup,
-	}
-
-	xcodeCacheScanner = pathScannerWithFilter{
-		paths: []string{
-			filepath.Join(homeDir, "Library", "Developer", "Xcode", "DerivedData"),
-			filepath.Join(homeDir, "Library", "Developer", "Xcode", "DocumentationCache"),
-			filepath.Join(homeDir, "Library", "Developer", "Xcode", "DocumentationIndex"),
-		},
-		filters: []filter{
-			sizeFilter(size1M),
-		},
-		reason: XcodeCache,
-	}
-
-	xcodeSimulatorScanner = pathScannerWithFilter{
-		paths: []string{
-			filepath.Join(homeDir, "Library", "Developer", "CoreSimulator", "Devices"),
-		},
-		filters: []filter{
-			sizeFilter(size1M),
-		},
-		reason: XcodeSimulator,
-	}
-)
 
 type filter func(*ScanResult) bool
 
+// pathScannerWithFilter scans the immediate children of each directory in paths.
 type pathScannerWithFilter struct {
 	paths   []string
 	filters []filter
 	reason  Reason
+}
+
+// targetPathScanner expands glob patterns and treats each matched path itself as a scan result.
+type targetPathScanner struct {
+	patterns []string
+	filters  []filter
+	reason   Reason
 }
 
 func sizeFilter(size uint64) filter {
@@ -202,17 +331,83 @@ func sizeFilter(size uint64) filter {
 }
 
 func prefixExclusionFilter(prefix string) filter {
+	lowerPrefix := strings.ToLower(prefix)
 	return func(s *ScanResult) bool {
-		return !strings.HasPrefix(filepath.Base(s.Path), prefix)
+		return !strings.HasPrefix(strings.ToLower(filepath.Base(s.Path)), lowerPrefix)
 	}
 }
 
-// Returns true if the ScannerResult belongs to a deleted app
-func deletedAppDataFilter() filter {
-	apps := getInstalledApps()
+// containerPrefixExclusionFilter excludes paths inside Containers/Group Containers
+// whose container bundle ID starts with prefix (e.g. "com.apple.").
+func containerPrefixExclusionFilter(prefix string) filter {
+	lowerPrefix := strings.ToLower(prefix)
 	return func(s *ScanResult) bool {
+		parts := strings.Split(filepath.Clean(s.Path), string(os.PathSeparator))
+		for i, part := range parts {
+			if (part == "Containers" || part == "Group Containers") && i+1 < len(parts) {
+				if strings.HasPrefix(strings.ToLower(parts[i+1]), lowerPrefix) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+}
+
+func extensionFilter(exts ...string) filter {
+	allowed := make(map[string]struct{}, len(exts))
+	for _, ext := range exts {
+		allowed[strings.ToLower(ext)] = struct{}{}
+	}
+	return func(s *ScanResult) bool {
+		_, ok := allowed[strings.ToLower(filepath.Ext(s.Path))]
+		return ok
+	}
+}
+
+// macOSSystemAppSupportDirs lists built-in macOS directories in ~/Library/Application Support
+// and ~/Library/Preferences that do not start with "com.apple." and should not be flagged as deleted apps.
+var macOSSystemAppSupportDirs = map[string]struct{}{
+	"addressbook":             {},
+	"app store":               {},
+	"apple":                   {},
+	"caches":                  {},
+	"callhistorydb":           {},
+	"callhistorytransactions": {},
+	"clouddocs":               {},
+	"crashreporter":           {},
+	"default":                 {},
+	"dock":                    {},
+	"fileprovider":            {},
+	"icloud":                  {},
+	"knowledge":               {},
+	"mobilesync":              {},
+	"quick look":              {},
+	"syncservices":            {},
+}
+
+type installedApp struct {
+	nameLower     string
+	bundleIDLower string
+}
+
+// Returns true if the ScanResult belongs to a deleted app.
+func deletedAppDataFilter(homeDir string) filter {
+	apps := getInstalledApps(homeDir)
+	return func(s *ScanResult) bool {
+		baseLower := strings.ToLower(filepath.Base(s.Path))
+		if _, isSystem := macOSSystemAppSupportDirs[baseLower]; isSystem {
+			return false
+		}
 		for _, app := range apps {
-			if strings.Contains(filepath.Base(s.Path), app) {
+			if app.bundleIDLower != "" && strings.HasPrefix(baseLower, app.bundleIDLower) {
+				return false
+			}
+			if baseLower == app.nameLower {
+				return false
+			}
+			// Require a minimum length for substring checks to avoid false matches like "R" or "Go".
+			if len(app.nameLower) >= 4 && strings.Contains(baseLower, app.nameLower) {
 				return false
 			}
 		}
@@ -220,14 +415,15 @@ func deletedAppDataFilter() filter {
 	}
 }
 
-func getInstalledApps() []string {
-	var paths = []string{
+func getInstalledApps(homeDir string) []installedApp {
+	paths := []string{
 		"/Applications",
+		"/System/Applications",
 		filepath.Join(homeDir, "Applications"),
 	}
-	var apps []string
+	var apps []installedApp
 	for _, root := range paths {
-		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
@@ -235,14 +431,56 @@ func getInstalledApps() []string {
 				return nil
 			}
 			if name, isApp := strings.CutSuffix(d.Name(), ".app"); isApp {
-				apps = append(apps, name)
-				// don't descend inside an .app bundle
+				bundleID := readBundleIdentifier(filepath.Join(p, "Contents", "Info.plist"))
+				apps = append(apps, installedApp{
+					nameLower:     strings.ToLower(name),
+					bundleIDLower: strings.ToLower(bundleID),
+				})
+				// Don't descend inside an .app bundle
 				return filepath.SkipDir
 			}
 			return nil
 		})
 	}
 	return apps
+}
+
+// readBundleIdentifier extracts CFBundleIdentifier from an XML Info.plist file.
+// Returns "" if the file cannot be read or is not an XML plist.
+func readBundleIdentifier(plistPath string) string {
+	data, err := os.ReadFile(plistPath)
+	if err != nil || bytes.HasPrefix(data, []byte("bplist")) {
+		return ""
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var wantString bool
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "key":
+			var keyName string
+			if err := dec.DecodeElement(&keyName, &start); err == nil {
+				wantString = (keyName == "CFBundleIdentifier")
+			}
+		case "string":
+			if wantString {
+				var val string
+				if err := dec.DecodeElement(&val, &start); err == nil {
+					return strings.TrimSpace(val)
+				}
+				return ""
+			}
+		default:
+			wantString = false
+		}
+	}
 }
 
 func (s *pathScannerWithFilter) scan() []*ScanResult {
@@ -254,15 +492,16 @@ func (s *pathScannerWithFilter) scan() []*ScanResult {
 		wg.Add(1)
 		go func(p string) {
 			defer wg.Done()
-			entries, err := os.ReadDir(p)
+			cleanPath := filepath.Clean(p)
+			entries, err := os.ReadDir(cleanPath)
 			if err != nil {
-				log.Printf("failed to read dir %s: %v", p, err)
+				log.Printf("failed to read dir %s: %v", cleanPath, err)
 				return
 			}
-			sizes := fetchSubDirSizes(p)
+			sizes := fetchSubDirSizes(cleanPath)
 
 			for _, entry := range entries {
-				if r := s.processEntry(filepath.Join(p, entry.Name()), sizes[entry.Name()]); r != nil {
+				if r := s.processEntry(filepath.Join(cleanPath, entry.Name()), entry, sizes[entry.Name()]); r != nil {
 					ch <- r
 				}
 			}
@@ -281,8 +520,8 @@ func (s *pathScannerWithFilter) scan() []*ScanResult {
 	return results
 }
 
-func (s *pathScannerWithFilter) processEntry(path string, dirSize uint64) *ScanResult {
-	info, err := os.Stat(path)
+func (s *pathScannerWithFilter) processEntry(path string, entry fs.DirEntry, dirSize uint64) *ScanResult {
+	info, err := entry.Info()
 	if err != nil {
 		log.Printf("failed to stat path %s: %v", path, err)
 		return nil
@@ -294,6 +533,7 @@ func (s *pathScannerWithFilter) processEntry(path string, dirSize uint64) *ScanR
 	} else if info.Mode().IsRegular() {
 		size = uint64(info.Size())
 	} else {
+		// Skip symlinks, sockets, pipes, etc.
 		return nil
 	}
 
@@ -304,44 +544,143 @@ func (s *pathScannerWithFilter) processEntry(path string, dirSize uint64) *ScanR
 		Reason:       s.reason,
 	}
 
-	for _, filter := range s.filters {
-		if !filter(&r) {
+	for _, f := range s.filters {
+		if !f(&r) {
 			return nil
 		}
 	}
 	return &r
 }
 
-// Fetch subdir sizes using `du`, which is faster than filepath.WalkDir()
-func fetchSubDirSizes(path string) map[string]uint64 {
-	sizes := make(map[string]uint64)
-	// -k: output in KB
-	// -s: output the total size
-	// -d 1: depth = 1 -> sub directories
-	args := []string{"-k", "-d1"}
-	args = append(args, path)
-	cmd := exec.Command("du", args...)
-	output, err := cmd.Output()
-
-	if err != nil {
-		log.Printf("failed to get size for %s: %v", path, err)
-		return sizes
-	}
-
-	re := regexp.MustCompile(`(\d+)\s+(.+)`)
-	for line := range strings.SplitSeq(string(output), "\n") {
-		matches := re.FindStringSubmatch(line)
-		if len(matches) != 3 {
+func (s *targetPathScanner) scan() []*ScanResult {
+	seen := make(map[string]struct{})
+	var targets []string
+	for _, pattern := range s.patterns {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			log.Printf("invalid glob pattern %s: %v", pattern, err)
 			continue
 		}
-		size := matches[1]
-		fullPath := matches[2]
+		for _, m := range matches {
+			clean := filepath.Clean(m)
+			if _, ok := seen[clean]; ok {
+				continue
+			}
+			seen[clean] = struct{}{}
+			targets = append(targets, clean)
+		}
+	}
 
-		if entry, found := strings.CutPrefix(fullPath, path); found && len(entry) > 0 {
-			entry = strings.TrimPrefix(entry, string(os.PathSeparator))
-			sizes[entry], _ = strconv.ParseUint(size, 10, 64)
-			sizes[entry] *= 1024 // kb to b
+	if len(targets) == 0 {
+		return nil
+	}
+
+	sizes := fetchTargetSizes(targets)
+	var results []*ScanResult
+	for _, p := range targets {
+		info, err := os.Lstat(p)
+		if err != nil {
+			log.Printf("failed to stat target %s: %v", p, err)
+			continue
+		}
+		var size uint64
+		if info.IsDir() {
+			size = sizes[p]
+		} else if info.Mode().IsRegular() {
+			size = uint64(info.Size())
+		} else {
+			continue
+		}
+
+		r := ScanResult{
+			Path:         p,
+			Size:         size,
+			ModifiedDate: info.ModTime(),
+			Reason:       s.reason,
+		}
+		keep := true
+		for _, f := range s.filters {
+			if !f(&r) {
+				keep = false
+				break
+			}
+		}
+		if keep {
+			results = append(results, &r)
+		}
+	}
+	return results
+}
+
+// Fetch subdir sizes using `du`, which is faster than filepath.WalkDir().
+func fetchSubDirSizes(path string) map[string]uint64 {
+	sizes := make(map[string]uint64)
+	cleanPath := filepath.Clean(path)
+	// Resolve symlinks (e.g., /tmp -> /private/tmp) so `du` traverses into the directory.
+	duPath := cleanPath
+	if resolved, err := filepath.EvalSymlinks(cleanPath); err == nil {
+		duPath = resolved
+	}
+
+	// -k: output in 1024-byte blocks
+	// -d1: depth = 1 -> immediate subdirectories
+	cmd := exec.Command("du", "-k", "-d1", duPath)
+	output, err := cmd.Output()
+	if err != nil {
+		// `du` exits non-zero if any single subdirectory has a permission error,
+		// while still printing valid sizes for all other readable entries.
+		log.Printf("du returned error for %s (using partial output): %v", duPath, err)
+	}
+
+	prefix := duPath + string(os.PathSeparator)
+	for line := range strings.SplitSeq(string(output), "\n") {
+		sizeBytes, fullPath, ok := parseDuLine(line)
+		if !ok {
+			continue
+		}
+		if entry, found := strings.CutPrefix(fullPath, prefix); found && len(entry) > 0 {
+			sizes[entry] = sizeBytes
 		}
 	}
 	return sizes
+}
+
+// fetchTargetSizes runs batched `du -sk` calls for explicit target paths.
+func fetchTargetSizes(paths []string) map[string]uint64 {
+	sizes := make(map[string]uint64, len(paths))
+	const batchSize = 100
+	for i := 0; i < len(paths); i += batchSize {
+		end := min(i+batchSize, len(paths))
+		batch := paths[i:end]
+		args := append([]string{"-sk"}, batch...)
+		cmd := exec.Command("du", args...)
+		output, err := cmd.Output()
+		if err != nil {
+			log.Printf("du -sk returned error for batch (using partial output): %v", err)
+		}
+		for line := range strings.SplitSeq(string(output), "\n") {
+			sizeBytes, fullPath, ok := parseDuLine(line)
+			if !ok {
+				continue
+			}
+			sizes[filepath.Clean(fullPath)] = sizeBytes
+		}
+	}
+	return sizes
+}
+
+func parseDuLine(line string) (uint64, string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return 0, "", false
+	}
+	sizeStr, fullPath, ok := strings.Cut(line, "\t")
+	if !ok {
+		return 0, "", false
+	}
+	kb, err := strconv.ParseUint(strings.TrimSpace(sizeStr), 10, 64)
+	if err != nil {
+		return 0, "", false
+	}
+	return kb * 1024, fullPath, true
 }

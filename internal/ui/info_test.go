@@ -1,0 +1,61 @@
+package ui
+
+import (
+	"broomie/internal/scanner"
+	"strings"
+	"testing"
+)
+
+func TestDefaultSortBySizeDesc(t *testing.T) {
+	m := NewFileTableModel()
+	if m.sortColumn != colSize || m.sortDir != sortDesc {
+		t.Fatalf("default sort = (%v, %v), want (colSize, sortDesc)", m.sortColumn, m.sortDir)
+	}
+
+	m.SetResults([]*scanner.ScanResult{
+		{Path: "/small", Size: 100},
+		{Path: "/large", Size: 1000},
+		{Path: "/medium", Size: 500},
+	})
+
+	if m.results[0].Path != "/large" || m.results[1].Path != "/medium" || m.results[2].Path != "/small" {
+		t.Fatalf("unexpected sort order: %+v", m.results)
+	}
+}
+
+func TestRenderStorageBar(t *testing.T) {
+	bar := renderStorageBar(100, 60, 20, 10)
+	// Strip ANSI styles by counting bar runes directly
+	filled := strings.Count(bar, "▰")
+	empty := strings.Count(bar, "▱")
+	if filled != 6 || empty != 4 {
+		t.Fatalf("renderStorageBar(100, 60, 20, 10) got %d filled and %d empty runes, want 6 and 4", filled, empty)
+	}
+
+	// Small non-zero freeing still renders within total width
+	barSmall := renderStorageBar(1000, 500, 1, 10)
+	if strings.Count(barSmall, "▰") != 5 || strings.Count(barSmall, "▱") != 5 {
+		t.Fatalf("unexpected rune counts for small freeing: %q", barSmall)
+	}
+
+	// Disk usage helper returns non-zero total on /
+	du := getDiskUsage("/")
+	if du.total == 0 {
+		t.Fatal("expected non-zero total disk usage on /")
+	}
+}
+
+func TestComputeStorageBarWidth(t *testing.T) {
+	if got := computeStorageBarWidth(0, 60); got != defaultStorageBarWidth {
+		t.Fatalf("width=0: got %d, want %d", got, defaultStorageBarWidth)
+	}
+	if got := computeStorageBarWidth(70, 65); got != minStorageBarWidth {
+		t.Fatalf("narrow: got %d, want %d", got, minStorageBarWidth)
+	}
+	if got := computeStorageBarWidth(120, 66); got != 50 {
+		t.Fatalf("normal: got %d, want 50", got)
+	}
+	if got := computeStorageBarWidth(300, 66); got != maxStorageBarWidth {
+		t.Fatalf("wide: got %d, want %d", got, maxStorageBarWidth)
+	}
+}

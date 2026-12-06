@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 var (
@@ -68,8 +69,8 @@ func NewFileTableModel() FileTableModel {
 			table.WithFocused(true),
 			table.WithStyles(getTableStyles()),
 		),
-		sortColumn:     colReason,
-		sortDir:        sortAsc,
+		sortColumn:     colSize,
+		sortDir:        sortDesc,
 		sortNext:       key.NewBinding(key.WithKeys("s")),
 		sortPrev:       key.NewBinding(key.WithKeys("S")),
 		toggleSortDir:  key.NewBinding(key.WithKeys("r")),
@@ -245,9 +246,9 @@ func (m *FileTableModel) updateColumns() {
 				colTitle = fmt.Sprintf("↓ %s", colTitle)
 			}
 		}
-		// Right align columns
+		// Right align columns using visual display width (handles multi-byte arrows like ↑/↓)
 		if col.rightAligned() {
-			colTitle = fmt.Sprintf("%*s", colWidth, colTitle)
+			colTitle = lipgloss.NewStyle().Width(colWidth).Align(lipgloss.Right).Render(colTitle)
 		}
 		// If desc column is visible, it takes all remaining width
 		if col == colPath {

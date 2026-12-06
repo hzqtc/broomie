@@ -59,6 +59,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.selection.SetWidth(m.width)
 		m.table.SetDimensions(m.width-2, m.height-2-lipgloss.Height(m.selection.View()))
 
 	case spinner.TickMsg:
