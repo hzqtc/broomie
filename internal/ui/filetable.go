@@ -17,7 +17,8 @@ var (
 )
 
 const (
-	colPadding = 2
+	colPadding     = 2
+	minTableHeight = 3 // header (2 lines) + at least 1 row
 )
 
 type sortDir int
@@ -143,8 +144,8 @@ func (m FileTableModel) View() string {
 }
 
 func (m *FileTableModel) SetDimensions(width, height int) {
-	m.table.SetWidth(width)
-	m.table.SetHeight(height)
+	m.table.SetWidth(max(1, width))
+	m.table.SetHeight(max(minTableHeight, height))
 	m.updateColumns()
 	m.UpdateRows()
 }
@@ -233,7 +234,7 @@ func (m *FileTableModel) sortRows() {
 }
 
 func (m *FileTableModel) updateColumns() {
-	additionalWidth := m.table.Width() - minTableWidth
+	additionalWidth := max(0, m.table.Width()-minTableWidth)
 	tableCols := []table.Column{}
 	for _, col := range columns {
 		colTitle := col.String()

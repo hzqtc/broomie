@@ -59,3 +59,16 @@ func TestComputeStorageBarWidth(t *testing.T) {
 		t.Fatalf("wide: got %d, want %d", got, maxStorageBarWidth)
 	}
 }
+
+func TestSmallTerminalDimensions(t *testing.T) {
+	m := NewFileTableModel()
+	m.SetDimensions(10, -5)
+	if m.table.Width() < 1 || m.table.Height() < 1 {
+		t.Fatalf("expected positive dimensions, got %dx%d", m.table.Width(), m.table.Height())
+	}
+	for _, col := range m.table.Columns() {
+		if col.Width <= 0 {
+			t.Fatalf("expected positive column width for %q, got %d", col.Title, col.Width)
+		}
+	}
+}
