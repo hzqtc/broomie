@@ -55,17 +55,21 @@ func main() {
 	} else if appModel, ok := m.(model.Model); ok && len(appModel.Output) > 0 {
 		escaped := make([]string, len(appModel.Output))
 		for i, p := range appModel.Output {
-			escaped[i] = escapeWhitespace(p)
+			escaped[i] = escapePath(p)
 		}
 		fmt.Printf("%s\n", strings.Join(escaped, "\n"))
 	}
 }
 
-func escapeWhitespace(s string) string {
+func escapePath(s string) string {
 	var sb strings.Builder
 	sb.Grow(len(s))
 	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+		switch r {
+		case ' ', '\t', '\n', '\r',
+			'\\', '\'', '"', '`',
+			'(', ')', '[', ']', '{', '}',
+			'$', '~', '*', '?', '&', ';', '|', '<', '>', '!', '#', '=':
 			sb.WriteByte('\\')
 		}
 		sb.WriteRune(r)
