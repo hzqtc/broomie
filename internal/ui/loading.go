@@ -62,6 +62,10 @@ func (m *LoadingModel) StopLoading() {
 	m.isLoading = false
 }
 
+func (m LoadingModel) IsLoading() bool {
+	return m.isLoading
+}
+
 func (m LoadingModel) Update(msg tea.Msg) (LoadingModel, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := msg.(type) {

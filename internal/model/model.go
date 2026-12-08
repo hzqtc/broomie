@@ -35,7 +35,7 @@ func InitialModel() Model {
 		selection:    ui.NewInfoPanelModel(),
 		loading:      ui.NewLoadingModel(),
 		refresh:      key.NewBinding(key.WithKeys("R")),
-		quit:         key.NewBinding(key.WithKeys("q")),
+		quit:         key.NewBinding(key.WithKeys("q", "ctrl+c")),
 		quitAndPrint: key.NewBinding(key.WithKeys("X")),
 	}
 }
@@ -75,6 +75,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case key.Matches(msg, m.quit):
 			return m, tea.Quit
+		case m.loading.IsLoading():
+			// Ignore table and output keybindings while scanning is in progress.
+			return m, nil
 		case key.Matches(msg, m.quitAndPrint):
 			for _, r := range m.table.SelectedResults() {
 				m.Output = append(m.Output, r.Path)
