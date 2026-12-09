@@ -46,14 +46,14 @@ func TestTrashConfirmationCancel(t *testing.T) {
 
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 	m = next.(Model)
-	if m.confirm != confirmTrash {
-		t.Fatalf("expected confirmTrash, got %v", m.confirm)
+	if m.pending == nil || len(m.pending.prompts) != 1 {
+		t.Fatalf("expected 1-step pending confirmation, got %+v", m.pending)
 	}
 
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	m = next.(Model)
-	if m.confirm != confirmNone {
-		t.Fatalf("expected confirmNone after cancel, got %v", m.confirm)
+	if m.pending != nil {
+		t.Fatalf("expected nil pending after cancel, got %+v", m.pending)
 	}
 	if cmd != nil || len(trashed) != 0 {
 		t.Fatalf("expected nothing to be trashed on cancel")
@@ -112,18 +112,18 @@ func TestPermanentDeleteRequiresDoubleConfirmation(t *testing.T) {
 	}})
 	m = next.(Model)
 
-	// Press 'D' -> step 1
+	// Press 'D' -> step 1 (2 prompts remaining)
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 	m = next.(Model)
-	if m.confirm != confirmDelete1 || cmd != nil {
-		t.Fatalf("expected confirmDelete1 and nil cmd, got %v / %v", m.confirm, cmd)
+	if m.pending == nil || len(m.pending.prompts) != 2 || cmd != nil {
+		t.Fatalf("expected 2-step pending confirm and nil cmd, got %+v / %v", m.pending, cmd)
 	}
 
-	// First 'y' -> step 2 (must NOT delete yet)
+	// First 'y' -> step 2 (1 prompt remaining; must NOT delete yet)
 	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	m = next.(Model)
-	if m.confirm != confirmDelete2 || cmd != nil || len(deleted) != 0 {
-		t.Fatalf("expected confirmDelete2 without deleting yet, got %v / %v / %v", m.confirm, cmd, deleted)
+	if m.pending == nil || len(m.pending.prompts) != 1 || cmd != nil || len(deleted) != 0 {
+		t.Fatalf("expected 1 prompt left without deleting yet, got %+v / %v / %v", m.pending, cmd, deleted)
 	}
 
 	// Second 'y' -> executes permanent delete
@@ -166,7 +166,7 @@ func TestPermanentDeleteCancelOnSecondStep(t *testing.T) {
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(Model)
 
-	if m.confirm != confirmNone || cmd != nil || len(deleted) != 0 {
+	if m.pending != nil || cmd != nil || len(deleted) != 0 {
 		t.Fatalf("expected cancel on esc at step 2")
 	}
 }
@@ -225,11 +225,11 @@ func TestEmptyTrashFlowAndTrashSizeDisplay(t *testing.T) {
 		t.Fatalf("expected Trash size in info panel, got %q", m.selection.View())
 	}
 
-	// Press 'E' -> confirmEmptyTrash
+	// Press 'E' -> 1-step pending confirmation
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'E'}})
 	m = next.(Model)
-	if m.confirm != confirmEmptyTrash || cmd != nil {
-		t.Fatalf("expected confirmEmptyTrash, got %v", m.confirm)
+	if m.pending == nil || len(m.pending.prompts) != 1 || cmd != nil {
+		t.Fatalf("expected 1-step pending confirm for empty trash, got %+v", m.pending)
 	}
 
 	// Press 'y' -> runs emptyTrashCmd
