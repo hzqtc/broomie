@@ -92,7 +92,7 @@ func getTableStyles() table.Styles {
 		BorderBottom(true).
 		Bold(true)
 	tableStyles.Selected = tableStyles.Selected.
-		Foreground(highlightForegroudColor).
+		Foreground(highlightForegroundColor).
 		Background(highlightColor).
 		Bold(true)
 	return tableStyles
@@ -203,14 +203,6 @@ func (m *FileTableModel) sortPrevColumn() {
 
 func (m *FileTableModel) sortRows() {
 	switch m.sortColumn {
-	case colSelected:
-		sort.Slice(m.results, func(i, j int) bool {
-			if m.sortDir == sortAsc {
-				return m.results[i].Selected && !m.results[j].Selected // Selected first
-			} else {
-				return !m.results[i].Selected && m.results[j].Selected // Unselected first
-			}
-		})
 	case colPath:
 		sort.Slice(m.results, func(i, j int) bool {
 			if m.sortDir == sortAsc {
