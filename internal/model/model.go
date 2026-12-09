@@ -22,10 +22,22 @@ const (
 	confirmTrash
 	confirmDelete1
 	confirmDelete2
+	confirmEmptyTrash
 )
 
 type scanCompleteMsg struct {
 	results []*scanner.ScanResult
+}
+
+type trashSizeMsg struct {
+	size uint64
+}
+
+type emptyTrashCompleteMsg struct {
+	removed  int
+	failed   int
+	prevSize uint64
+	err      error
 }
 
 type removeCompleteMsg struct {
@@ -50,15 +62,18 @@ type Model struct {
 	loading    ui.LoadingModel
 	confirm    confirmState
 	busy       bool
-	trashFunc  func(string) error
-	deleteFunc func(string) error
-	revealFunc func(string) error
+	trashFunc      func(string) error
+	deleteFunc     func(string) error
+	revealFunc     func(string) error
+	trashSizeFunc  func() uint64
+	emptyTrashFunc func() (int, int, error)
 
 	refresh         key.Binding
 	quit            key.Binding
 	quitAndPrint    key.Binding
 	trash           key.Binding
 	deletePermanent key.Binding
+	emptyTrash      key.Binding
 	reveal          key.Binding
 	confirmYes      key.Binding
 	confirmNo       key.Binding
@@ -76,11 +91,14 @@ func InitialModel() Model {
 		trashFunc:       scanner.MoveToTrash,
 		deleteFunc:      os.RemoveAll,
 		revealFunc:      revealInFinder,
+		trashSizeFunc:   scanner.TrashSize,
+		emptyTrashFunc:  scanner.EmptyTrash,
 		refresh:         key.NewBinding(key.WithKeys("R")),
 		quit:            key.NewBinding(key.WithKeys("q", "ctrl+c")),
 		quitAndPrint:    key.NewBinding(key.WithKeys("X")),
 		trash:           key.NewBinding(key.WithKeys("d")),
 		deletePermanent: key.NewBinding(key.WithKeys("D")),
+		emptyTrash:      key.NewBinding(key.WithKeys("E")),
 		reveal:          key.NewBinding(key.WithKeys("o")),
 		confirmYes:      key.NewBinding(key.WithKeys("y")),
 		confirmNo:       key.NewBinding(key.WithKeys("n", "esc")),
@@ -88,7 +106,27 @@ func InitialModel() Model {
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.scan, m.loading.StartLoading())
+	return tea.Batch(m.scan, m.fetchTrashSizeCmd(), m.loading.StartLoading())
+}
+
+func (m Model) fetchTrashSizeCmd() tea.Cmd {
+	fn := m.trashSizeFunc
+	return func() tea.Msg {
+		return trashSizeMsg{size: fn()}
+	}
+}
+
+func (m Model) emptyTrashCmd(prevSize uint64) tea.Cmd {
+	fn := m.emptyTrashFunc
+	return func() tea.Msg {
+		removed, failed, err := fn()
+		return emptyTrashCompleteMsg{
+			removed:  removed,
+			failed:   failed,
+			prevSize: prevSize,
+			err:      err,
+		}
+	}
 }
 
 func (m *Model) scan() tea.Msg {
@@ -172,6 +210,43 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selection.RefreshDiskUsage()
 		m.loading.StopLoading()
 
+	case trashSizeMsg:
+		m.selection.SetTrashSize(msg.size)
+
+	case emptyTrashCompleteMsg:
+		m.busy = false
+		m.selection.RefreshDiskUsage()
+		cmds = append(cmds, m.fetchTrashSizeCmd())
+
+		if msg.err != nil {
+			log.Printf("failed to empty Trash: %v", msg.err)
+			m.selection.SetStatus("Failed to empty Trash (check Full Disk Access — see ~/Library/Logs/broomie.log)")
+		} else if msg.removed == 0 && msg.failed == 0 {
+			m.selection.SetStatus("Trash is already empty")
+		} else if msg.failed == 0 {
+			if msg.prevSize > 0 {
+				m.selection.SetStatus(fmt.Sprintf(
+					"Emptied Trash (removed %s %s, freed %s)",
+					ui.FormatKey(fmt.Sprintf("%d", msg.removed)),
+					pluralizeItems(msg.removed),
+					ui.FormatKey(humanize.Bytes(msg.prevSize)),
+				))
+			} else {
+				m.selection.SetStatus(fmt.Sprintf(
+					"Emptied Trash (removed %s %s)",
+					ui.FormatKey(fmt.Sprintf("%d", msg.removed)),
+					pluralizeItems(msg.removed),
+				))
+			}
+		} else {
+			m.selection.SetStatus(fmt.Sprintf(
+				"Emptied Trash: removed %s %s (%d failed — see ~/Library/Logs/broomie.log)",
+				ui.FormatKey(fmt.Sprintf("%d", msg.removed)),
+				pluralizeItems(msg.removed),
+				msg.failed,
+			))
+		}
+
 	case revealCompleteMsg:
 		if msg.err != nil {
 			log.Printf("failed to reveal %s in Finder: %v", msg.path, msg.err)
@@ -183,6 +258,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.table.RemovePaths(msg.removed)
 		m.selection.SetSelection(m.table.SelectedResults())
 		m.selection.RefreshDiskUsage()
+		if !msg.permanent && len(msg.removed) > 0 {
+			cmds = append(cmds, m.fetchTrashSizeCmd())
+		}
 
 		removedCount := len(msg.removed)
 		verb := "Moved"
@@ -224,6 +302,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.confirm != confirmNone {
 			switch {
 			case key.Matches(msg, m.confirmYes):
+				if m.confirm == confirmEmptyTrash {
+					prevSize := m.selection.TrashSize()
+					m.confirm = confirmNone
+					m.busy = true
+					m.selection.SetStatus("Emptying Trash...")
+					return m, m.emptyTrashCmd(prevSize)
+				}
 				selected := m.table.SelectedResults()
 				if len(selected) == 0 {
 					m.confirm = confirmNone
@@ -279,7 +364,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case key.Matches(msg, m.refresh):
 			m.selection.SetSelection(nil)
-			return m, tea.Batch(m.scan, m.loading.StartLoading())
+			return m, tea.Batch(m.scan, m.fetchTrashSizeCmd(), m.loading.StartLoading())
+		case key.Matches(msg, m.emptyTrash):
+			m.confirm = confirmEmptyTrash
+			if ts := m.selection.TrashSize(); ts > 0 {
+				m.selection.SetStatus(fmt.Sprintf(
+					"Empty Trash (%s)? Cannot be undone! %s yes | %s cancel",
+					ui.FormatKey(humanize.Bytes(ts)),
+					ui.FormatKey("y"),
+					ui.FormatKey("n/esc"),
+				))
+			} else {
+				m.selection.SetStatus(fmt.Sprintf(
+					"Empty Trash? Cannot be undone! %s yes | %s cancel",
+					ui.FormatKey("y"),
+					ui.FormatKey("n/esc"),
+				))
+			}
 		case key.Matches(msg, m.reveal):
 			if r := m.table.HighlightedResult(); r != nil {
 				return m, m.revealCmd(r.Path)

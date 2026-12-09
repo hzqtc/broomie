@@ -24,6 +24,7 @@ type diskUsage struct {
 type InfoPanelModel struct {
 	selection []*scanner.ScanResult
 	disk      diskUsage
+	trashSize uint64
 	width     int
 	status    string
 }
@@ -79,6 +80,14 @@ func (m *InfoPanelModel) SetStatus(status string) {
 
 func (m *InfoPanelModel) RefreshDiskUsage() {
 	m.disk = getDiskUsage("/")
+}
+
+func (m *InfoPanelModel) SetTrashSize(size uint64) {
+	m.trashSize = size
+}
+
+func (m InfoPanelModel) TrashSize() uint64 {
+	return m.trashSize
 }
 
 func FormatKey(k string) string {
@@ -149,11 +158,12 @@ func (m InfoPanelModel) View() string {
 		sb.WriteString(m.status + "\n")
 	} else {
 		sb.WriteString(fmt.Sprintf(
-			"%s quit | %s print | %s/%s trash/del | %s reveal | %s rescan | %s filter | %s/%s sort | %s rev | %s toggle | %s/%s all/none\n",
+			"%s quit | %s print | %s/%s trash/del | %s empty trash | %s reveal | %s rescan | %s filter | %s/%s sort | %s rev | %s toggle | %s/%s all/none\n",
 			keyStyle.Render("q"),
 			keyStyle.Render("X"),
 			keyStyle.Render("d"),
 			keyStyle.Render("D"),
+			keyStyle.Render("E"),
 			keyStyle.Render("o"),
 			keyStyle.Render("R"),
 			keyStyle.Render("tab"),
@@ -166,12 +176,18 @@ func (m InfoPanelModel) View() string {
 		))
 	}
 
+	trashPart := ""
+	if m.trashSize > 0 {
+		trashPart = fmt.Sprintf(" | Trash: %s", keyStyle.Render(humanize.Bytes(m.trashSize)))
+	}
+
 	if m.disk.total > 0 {
 		prefix := "Storage: "
 		suffix := fmt.Sprintf(
-			" %s / %s used | Selected: %s %s (freeing %s)",
+			" %s / %s used%s | Selected: %s %s (freeing %s)",
 			usedBarStyle.Render(humanize.Bytes(m.disk.used)),
 			humanize.Bytes(m.disk.total),
+			trashPart,
 			keyStyle.Render(fmt.Sprintf("%d", len(m.selection))),
 			itemWord,
 			keyStyle.Render(humanize.Bytes(totalSize)),
@@ -181,10 +197,11 @@ func (m InfoPanelModel) View() string {
 		sb.WriteString(prefix + bar + suffix + "\n")
 	} else {
 		sb.WriteString(fmt.Sprintf(
-			"Selected: %s %s (freeing %s)\n",
+			"Selected: %s %s (freeing %s)%s\n",
 			keyStyle.Render(fmt.Sprintf("%d", len(m.selection))),
 			itemWord,
 			keyStyle.Render(humanize.Bytes(totalSize)),
+			trashPart,
 		))
 	}
 

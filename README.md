@@ -52,6 +52,7 @@ Once the scan is complete, you can interact with the table using the following c
 | `r`                      | Reverse/Toggle sorting direction (Ascending / Descending)               |
 | `d`                      | Move selected items to Trash (with confirmation)                        |
 | `D`                      | Permanently delete selected items (requires double confirmation)        |
+| `E`                      | Empty macOS Trash (with confirmation)                                   |
 | `o`                      | Reveal highlighted item in Finder                                       |
 | `R`                      | Rescan all paths                                                        |
 | `q` / `Ctrl+C`           | Quit the application without outputting                                 |

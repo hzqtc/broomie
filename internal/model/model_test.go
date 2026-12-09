@@ -202,3 +202,49 @@ func TestRevealInFinderAndRescan(t *testing.T) {
 		t.Fatal("expected loading state and rescan cmd after pressing R")
 	}
 }
+
+func TestEmptyTrashFlowAndTrashSizeDisplay(t *testing.T) {
+	m := InitialModel()
+	var emptied bool
+	m.trashSizeFunc = func() uint64 {
+		if emptied {
+			return 0
+		}
+		return 5 * 1024 * 1024
+	}
+	m.emptyTrashFunc = func() (int, int, error) {
+		emptied = true
+		return 3, 0, nil
+	}
+
+	next, _ := m.Update(scanCompleteMsg{results: []*scanner.ScanResult{}})
+	m = next.(Model)
+	next, _ = m.Update(trashSizeMsg{size: 5 * 1024 * 1024})
+	m = next.(Model)
+	if !strings.Contains(m.selection.View(), "Trash:") {
+		t.Fatalf("expected Trash size in info panel, got %q", m.selection.View())
+	}
+
+	// Press 'E' -> confirmEmptyTrash
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'E'}})
+	m = next.(Model)
+	if m.confirm != confirmEmptyTrash || cmd != nil {
+		t.Fatalf("expected confirmEmptyTrash, got %v", m.confirm)
+	}
+
+	// Press 'y' -> runs emptyTrashCmd
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m = next.(Model)
+	if !m.busy || cmd == nil {
+		t.Fatal("expected busy state and emptyTrash cmd")
+	}
+
+	next, cmd = m.Update(cmd())
+	m = next.(Model)
+	if !emptied || m.busy {
+		t.Fatal("expected Trash to be emptied and busy cleared")
+	}
+	if !strings.Contains(m.selection.View(), "Emptied Trash") {
+		t.Fatalf("expected Emptied Trash status, got %q", m.selection.View())
+	}
+}
