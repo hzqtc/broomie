@@ -48,6 +48,7 @@ Once the scan is complete, you can interact with the table using the following c
 | `a`                      | Select all scanned items                                                |
 | `A`                      | Unselect all scanned items                                              |
 | `s` / `S`                | Cycle through sortable columns (`Reason`, `Path`, `Size`, `Date`)       |
+| `Tab` / `Shift+Tab`      | Cycle category filter (`All`, `Cache`, `Dev Cache`, etc.)               |
 | `r`                      | Reverse/Toggle sorting direction (Ascending / Descending)               |
 | `d`                      | Move selected items to Trash (with confirmation)                        |
 | `o`                      | Reveal highlighted item in Finder                                       |

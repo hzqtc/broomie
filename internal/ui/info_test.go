@@ -4,6 +4,8 @@ import (
 	"broomie/internal/scanner"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestDefaultSortBySizeDesc(t *testing.T) {
@@ -86,5 +88,51 @@ func TestShortenHome(t *testing.T) {
 	}
 	if got := shortenHome("/private/tmp/bar", home); got != "/private/tmp/bar" {
 		t.Fatalf("non-home path should stay unchanged: got %q", got)
+	}
+}
+
+func TestCategoryFilterTabAndSelectVisible(t *testing.T) {
+	m := NewFileTableModel()
+	m.SetResults([]*scanner.ScanResult{
+		{Path: "/cache/a", Size: 300, Reason: scanner.Cache},
+		{Path: "/dev/b", Size: 200, Reason: scanner.DevCache},
+		{Path: "/cache/c", Size: 100, Reason: scanner.Cache},
+	})
+
+	if m.ActiveCategory() != "" || len(m.visible) != 3 {
+		t.Fatalf("expected All with 3 visible, got %q (%d)", m.ActiveCategory(), len(m.visible))
+	}
+
+	// Press Tab -> first category ("Cache")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.ActiveCategory() != scanner.Cache || len(m.visible) != 2 {
+		t.Fatalf("expected Cache with 2 visible, got %q (%d)", m.ActiveCategory(), len(m.visible))
+	}
+	if !strings.Contains(m.View(), "Cache (2)") {
+		t.Fatalf("expected filter bar indicator in view, got %q", m.View())
+	}
+
+	// Press 'a' -> should only select the 2 visible Cache items, not DevCache
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	selected := m.SelectedResults()
+	if len(selected) != 2 {
+		t.Fatalf("expected 2 selected items, got %d", len(selected))
+	}
+	for _, r := range selected {
+		if r.Reason != scanner.Cache {
+			t.Fatalf("expected only Cache items selected, got %v", r.Reason)
+		}
+	}
+
+	// Press Tab -> "Dev Cache"
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.ActiveCategory() != scanner.DevCache || len(m.visible) != 1 {
+		t.Fatalf("expected DevCache with 1 visible, got %q (%d)", m.ActiveCategory(), len(m.visible))
+	}
+
+	// Press Tab -> wraps back to All
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.ActiveCategory() != "" || len(m.visible) != 3 {
+		t.Fatalf("expected wrap to All with 3 visible, got %q (%d)", m.ActiveCategory(), len(m.visible))
 	}
 }

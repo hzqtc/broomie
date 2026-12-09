@@ -149,12 +149,13 @@ func (m InfoPanelModel) View() string {
 		sb.WriteString(m.status + "\n")
 	} else {
 		sb.WriteString(fmt.Sprintf(
-			"%s quit | %s print | %s trash | %s reveal | %s rescan | %s/%s sort | %s rev | %s toggle | %s/%s all/none\n",
+			"%s quit | %s print | %s trash | %s reveal | %s rescan | %s filter | %s/%s sort | %s rev | %s toggle | %s/%s all/none\n",
 			keyStyle.Render("q"),
 			keyStyle.Render("X"),
 			keyStyle.Render("d"),
 			keyStyle.Render("o"),
 			keyStyle.Render("R"),
+			keyStyle.Render("tab"),
 			keyStyle.Render("s"),
 			keyStyle.Render("S"),
 			keyStyle.Render("r"),
