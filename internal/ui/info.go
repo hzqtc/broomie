@@ -172,7 +172,7 @@ func (m InfoPanelModel) View() string {
 	if m.status != "" {
 		sb.WriteString(m.status + "\n")
 	} else {
-		sb.WriteString(fmt.Sprintf(
+		fmt.Fprintf(&sb,
 			"%s quit | %s print | %s/%s trash/del | %s empty trash | %s reveal | %s rescan | %s filter | %s/%s sort | %s rev | %s toggle | %s/%s all/none\n",
 			keyStyle.Render("q"),
 			keyStyle.Render("X"),
@@ -188,7 +188,7 @@ func (m InfoPanelModel) View() string {
 			keyStyle.Render("<space>"),
 			keyStyle.Render("a"),
 			keyStyle.Render("A"),
-		))
+		)
 	}
 
 	trashPart := ""
@@ -211,13 +211,13 @@ func (m InfoPanelModel) View() string {
 		bar := renderStorageBar(m.disk.total, m.disk.used, m.trashSize, totalSize, barWidth)
 		sb.WriteString(prefix + bar + suffix + "\n")
 	} else {
-		sb.WriteString(fmt.Sprintf(
+		fmt.Fprintf(&sb,
 			"Selected: %s %s (freeing %s)%s\n",
 			keyStyle.Render(fmt.Sprintf("%d", len(m.selection))),
 			itemWord,
 			keyStyle.Render(humanize.Bytes(totalSize)),
 			trashPart,
-		))
+		)
 	}
 
 	style := infoPanelStyle

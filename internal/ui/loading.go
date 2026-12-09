@@ -89,13 +89,13 @@ func (m LoadingModel) View() string {
 	tasks := m.progress.Snapshot()
 	totalNumTasks := len(tasks)
 	for i, t := range tasks {
-		sb.WriteString(fmt.Sprintf("[%d/%d] %s...", i+1, totalNumTasks, t.Description))
+		fmt.Fprintf(&sb, "[%d/%d] %s...", i+1, totalNumTasks, t.Description)
 		if t.Completed {
 			sb.WriteString(logoStyle.Render(fmt.Sprintf("done in %dms", t.Duration().Milliseconds())))
 		}
 		sb.WriteRune('\n')
 	}
 	sb.WriteRune('\n')
-	sb.WriteString(fmt.Sprintf("Loading...%s", spinnerStyle.Render(m.spinner.View())))
+	fmt.Fprintf(&sb, "Loading...%s", spinnerStyle.Render(m.spinner.View()))
 	return sb.String()
 }
