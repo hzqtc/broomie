@@ -25,6 +25,7 @@ type InfoPanelModel struct {
 	selection []*scanner.ScanResult
 	disk      diskUsage
 	width     int
+	status    string
 }
 
 var (
@@ -70,6 +71,18 @@ func (m *InfoPanelModel) SetSelection(results []*scanner.ScanResult) {
 
 func (m *InfoPanelModel) SetWidth(w int) {
 	m.width = w
+}
+
+func (m *InfoPanelModel) SetStatus(status string) {
+	m.status = status
+}
+
+func (m *InfoPanelModel) RefreshDiskUsage() {
+	m.disk = getDiskUsage("/")
+}
+
+func FormatKey(k string) string {
+	return keyStyle.Render(k)
 }
 
 func computeStorageBarWidth(panelWidth, reservedWidth int) int {
@@ -132,17 +145,22 @@ func (m InfoPanelModel) View() string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf(
-		"%s quit | %s quit and print | %s/%s change sort column | %s change sort direction | %s toggle selection | %s select all | %s unselect all\n",
-		keyStyle.Render("q"),
-		keyStyle.Render("X"),
-		keyStyle.Render("s"),
-		keyStyle.Render("S"),
-		keyStyle.Render("r"),
-		keyStyle.Render("<space>"),
-		keyStyle.Render("a"),
-		keyStyle.Render("A"),
-	))
+	if m.status != "" {
+		sb.WriteString(m.status + "\n")
+	} else {
+		sb.WriteString(fmt.Sprintf(
+			"%s quit | %s quit and print | %s trash | %s/%s sort | %s reverse | %s toggle | %s/%s select all/none\n",
+			keyStyle.Render("q"),
+			keyStyle.Render("X"),
+			keyStyle.Render("d"),
+			keyStyle.Render("s"),
+			keyStyle.Render("S"),
+			keyStyle.Render("r"),
+			keyStyle.Render("<space>"),
+			keyStyle.Render("a"),
+			keyStyle.Render("A"),
+		))
+	}
 
 	if m.disk.total > 0 {
 		prefix := "Storage: "

@@ -49,7 +49,8 @@ Once the scan is complete, you can interact with the table using the following c
 | `A`                      | Unselect all scanned items                                              |
 | `s` / `S`                | Cycle through sortable columns (`Reason`, `Path`, `Size`, `Date`)       |
 | `r`                      | Reverse/Toggle sorting direction (Ascending / Descending)               |
-| `q`                      | Quit the application without outputting                                 |
+| `d`                      | Move selected items to Trash (with confirmation)                        |
+| `q` / `Ctrl+C`           | Quit the application without outputting                                 |
 | `X`                      | Quit and output the selected file paths to `stdout` (useful for piping) |
 
 ---

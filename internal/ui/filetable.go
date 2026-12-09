@@ -165,6 +165,20 @@ func (m *FileTableModel) SelectedResults() []*scanner.ScanResult {
 	return selected
 }
 
+func (m *FileTableModel) RemovePaths(paths map[string]struct{}) {
+	if len(paths) == 0 {
+		return
+	}
+	remaining := make([]*scanner.ScanResult, 0, len(m.results))
+	for _, r := range m.results {
+		if _, removed := paths[r.Path]; !removed {
+			remaining = append(remaining, r)
+		}
+	}
+	m.results = remaining
+	m.UpdateRows()
+}
+
 func (m *FileTableModel) sortNextColumn() {
 	newCol := m.sortColumn.nextColumn()
 	for !newCol.sortable() {

@@ -3,30 +3,45 @@ package model
 import (
 	"broomie/internal/scanner"
 	"broomie/internal/ui"
+	"fmt"
+	"log"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/dustin/go-humanize"
 )
 
 type scanCompleteMsg struct {
 	results []*scanner.ScanResult
 }
 
+type trashCompleteMsg struct {
+	trashed    map[string]struct{}
+	freedBytes uint64
+	failed     int
+}
+
 type Model struct {
 	Output  []string
 	results []*scanner.ScanResult
 
-	width     int
-	height    int
-	table     ui.FileTableModel
-	selection ui.InfoPanelModel
-	loading   ui.LoadingModel
+	width           int
+	height          int
+	table           ui.FileTableModel
+	selection       ui.InfoPanelModel
+	loading         ui.LoadingModel
+	confirmingTrash bool
+	trashing        bool
+	trashFunc       func(string) error
 
 	refresh      key.Binding
 	quit         key.Binding
 	quitAndPrint key.Binding
+	trash        key.Binding
+	confirmYes   key.Binding
+	confirmNo    key.Binding
 }
 
 func InitialModel() Model {
@@ -34,9 +49,13 @@ func InitialModel() Model {
 		table:        ui.NewFileTableModel(),
 		selection:    ui.NewInfoPanelModel(),
 		loading:      ui.NewLoadingModel(),
+		trashFunc:    scanner.MoveToTrash,
 		refresh:      key.NewBinding(key.WithKeys("R")),
 		quit:         key.NewBinding(key.WithKeys("q", "ctrl+c")),
 		quitAndPrint: key.NewBinding(key.WithKeys("X")),
+		trash:        key.NewBinding(key.WithKeys("d")),
+		confirmYes:   key.NewBinding(key.WithKeys("y")),
+		confirmNo:    key.NewBinding(key.WithKeys("n", "esc")),
 	}
 }
 
@@ -47,6 +66,36 @@ func (m Model) Init() tea.Cmd {
 func (m *Model) scan() tea.Msg {
 	r := scanner.ScanForJunk(m.loading.Progress())
 	return scanCompleteMsg{results: r}
+}
+
+func (m Model) trashSelectedCmd(selected []*scanner.ScanResult) tea.Cmd {
+	trashFn := m.trashFunc
+	return func() tea.Msg {
+		trashed := make(map[string]struct{}, len(selected))
+		var freedBytes uint64
+		var failed int
+		for _, r := range selected {
+			if err := trashFn(r.Path); err != nil {
+				log.Printf("failed to move %s to Trash: %v", r.Path, err)
+				failed++
+				continue
+			}
+			trashed[r.Path] = struct{}{}
+			freedBytes += r.Size
+		}
+		return trashCompleteMsg{
+			trashed:    trashed,
+			freedBytes: freedBytes,
+			failed:     failed,
+		}
+	}
+}
+
+func pluralizeItems(n int) string {
+	if n == 1 {
+		return "item"
+	}
+	return "items"
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -73,18 +122,87 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.table.SetResults(m.results)
 		m.loading.StopLoading()
 
+	case trashCompleteMsg:
+		m.trashing = false
+		m.table.RemovePaths(msg.trashed)
+		m.selection.SetSelection(m.table.SelectedResults())
+		m.selection.RefreshDiskUsage()
+
+		trashedCount := len(msg.trashed)
+		if msg.failed == 0 {
+			m.selection.SetStatus(fmt.Sprintf(
+				"Moved %s %s (%s) to Trash",
+				ui.FormatKey(fmt.Sprintf("%d", trashedCount)),
+				pluralizeItems(trashedCount),
+				ui.FormatKey(humanize.Bytes(msg.freedBytes)),
+			))
+		} else {
+			total := trashedCount + msg.failed
+			m.selection.SetStatus(fmt.Sprintf(
+				"Moved %s/%d items to Trash (%d failed — see ~/Library/Logs/broomie.log)",
+				ui.FormatKey(fmt.Sprintf("%d", trashedCount)),
+				total,
+				msg.failed,
+			))
+		}
+
 	case tea.KeyMsg:
-		switch {
-		case key.Matches(msg, m.quit):
+		if key.Matches(msg, m.quit) {
 			return m, tea.Quit
-		case m.loading.IsLoading():
-			// Ignore table and output keybindings while scanning is in progress.
+		}
+		if m.loading.IsLoading() || m.trashing {
 			return m, nil
+		}
+
+		if m.confirmingTrash {
+			switch {
+			case key.Matches(msg, m.confirmYes):
+				selected := m.table.SelectedResults()
+				m.confirmingTrash = false
+				if len(selected) == 0 {
+					m.selection.SetStatus("")
+					return m, nil
+				}
+				m.trashing = true
+				m.selection.SetStatus(fmt.Sprintf(
+					"Moving %s %s to Trash...",
+					ui.FormatKey(fmt.Sprintf("%d", len(selected))),
+					pluralizeItems(len(selected)),
+				))
+				return m, m.trashSelectedCmd(selected)
+			case key.Matches(msg, m.confirmNo):
+				m.confirmingTrash = false
+				m.selection.SetStatus("")
+			}
+			return m, nil
+		}
+
+		// Clear any previous status banner on the next interaction.
+		m.selection.SetStatus("")
+
+		switch {
 		case key.Matches(msg, m.quitAndPrint):
 			for _, r := range m.table.SelectedResults() {
 				m.Output = append(m.Output, r.Path)
 			}
 			return m, tea.Quit
+		case key.Matches(msg, m.trash):
+			selected := m.table.SelectedResults()
+			if len(selected) > 0 {
+				var totalSize uint64
+				for _, r := range selected {
+					totalSize += r.Size
+				}
+				m.confirmingTrash = true
+				m.selection.SetStatus(fmt.Sprintf(
+					"Move %s %s (%s) to Trash? %s yes | %s cancel",
+					ui.FormatKey(fmt.Sprintf("%d", len(selected))),
+					pluralizeItems(len(selected)),
+					ui.FormatKey(humanize.Bytes(totalSize)),
+					ui.FormatKey("y"),
+					ui.FormatKey("n/esc"),
+				))
+			}
 		default:
 			m.table, cmd = m.table.Update(msg)
 			m.selection.SetSelection(m.table.SelectedResults())
