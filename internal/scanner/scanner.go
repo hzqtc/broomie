@@ -374,32 +374,122 @@ var macOSSystemAppSupportDirs = map[string]struct{}{
 }
 
 type installedApp struct {
-	nameLower     string
-	bundleIDLower string
+	nameLower        string
+	compactName      string
+	bundleIDLower    string
+	bundleNameLower  string
+	displayNameLower string
+	vendorLower      string
+	words            []string
+}
+
+func newInstalledApp(name, bundleID, bundleName, displayName string) installedApp {
+	nameLower := strings.ToLower(strings.TrimSpace(name))
+	bundleIDLower := strings.ToLower(strings.TrimSpace(bundleID))
+	bundleNameLower := strings.ToLower(strings.TrimSpace(bundleName))
+	displayNameLower := strings.ToLower(strings.TrimSpace(displayName))
+
+	var words []string
+	for _, w := range strings.FieldsFunc(nameLower, func(r rune) bool {
+		return r == ' ' || r == '-' || r == '_' || r == '.'
+	}) {
+		if len(w) >= 4 {
+			words = append(words, w)
+		}
+	}
+
+	return installedApp{
+		nameLower:        nameLower,
+		compactName:      strings.ReplaceAll(nameLower, " ", ""),
+		bundleIDLower:    bundleIDLower,
+		bundleNameLower:  bundleNameLower,
+		displayNameLower: displayNameLower,
+		vendorLower:      extractVendorFromBundleID(bundleIDLower),
+		words:            words,
+	}
+}
+
+func extractVendorFromBundleID(bundleIDLower string) string {
+	parts := strings.Split(bundleIDLower, ".")
+	if len(parts) < 3 {
+		return ""
+	}
+	vendor := parts[1]
+	if len(vendor) < 3 {
+		return ""
+	}
+	return vendor
+}
+
+func getInstalledCLITools() map[string]struct{} {
+	tools := make(map[string]struct{})
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				tools[strings.ToLower(entry.Name())] = struct{}{}
+			}
+		}
+	}
+	return tools
 }
 
 // Returns true if the ScanResult belongs to a deleted app.
 func deletedAppDataFilter(homeDir string) filter {
 	apps := getInstalledApps(homeDir)
+	cliTools := getInstalledCLITools()
 	return func(s *ScanResult) bool {
-		baseLower := strings.ToLower(filepath.Base(s.Path))
-		if _, isSystem := macOSSystemAppSupportDirs[baseLower]; isSystem {
+		return isDeletedAppData(filepath.Base(s.Path), apps, cliTools)
+	}
+}
+
+func isDeletedAppData(base string, apps []installedApp, cliTools map[string]struct{}) bool {
+	baseLower := strings.ToLower(base)
+	if _, isSystem := macOSSystemAppSupportDirs[baseLower]; isSystem {
+		return false
+	}
+	if _, isCLI := cliTools[baseLower]; isCLI {
+		return false
+	}
+
+	stem := strings.TrimSuffix(baseLower, ".plist")
+	stem = strings.TrimSuffix(stem, ".savedstate")
+
+	for _, app := range apps {
+		if app.bundleIDLower != "" && (stem == app.bundleIDLower || strings.HasPrefix(stem, app.bundleIDLower+".")) {
 			return false
 		}
-		for _, app := range apps {
-			if app.bundleIDLower != "" && strings.HasPrefix(baseLower, app.bundleIDLower) {
-				return false
-			}
-			if baseLower == app.nameLower {
-				return false
-			}
-			// Require a minimum length for substring checks to avoid false matches like "R" or "Go".
-			if len(app.nameLower) >= 4 && strings.Contains(baseLower, app.nameLower) {
+		if stem == app.nameLower ||
+			(app.bundleNameLower != "" && stem == app.bundleNameLower) ||
+			(app.displayNameLower != "" && stem == app.displayNameLower) ||
+			(len(app.compactName) >= 4 && stem == app.compactName) {
+			return false
+		}
+		// Match vendor folders (e.g., ~/Library/Application Support/Google for com.google.Chrome)
+		// only on exact folder name equality so uninstalled sibling bundle IDs are still detected.
+		if app.vendorLower != "" && stem == app.vendorLower {
+			return false
+		}
+		for _, w := range app.words {
+			if stem == w {
 				return false
 			}
 		}
-		return true
+		// Require a minimum length for substring checks to avoid false matches like "R" or "Go".
+		if len(app.nameLower) >= 4 && strings.Contains(stem, app.nameLower) {
+			return false
+		}
+		if len(app.compactName) >= 5 && strings.Contains(stem, app.compactName) {
+			return false
+		}
 	}
+	return true
 }
 
 func getInstalledApps(homeDir string) []installedApp {
@@ -418,11 +508,8 @@ func getInstalledApps(homeDir string) []installedApp {
 				return nil
 			}
 			if name, isApp := strings.CutSuffix(d.Name(), ".app"); isApp {
-				bundleID := readBundleIdentifier(filepath.Join(p, "Contents", "Info.plist"))
-				apps = append(apps, installedApp{
-					nameLower:     strings.ToLower(name),
-					bundleIDLower: strings.ToLower(bundleID),
-				})
+				bundleID, bundleName, displayName := readBundleInfo(filepath.Join(p, "Contents", "Info.plist"))
+				apps = append(apps, newInstalledApp(name, bundleID, bundleName, displayName))
 				// Don't descend inside an .app bundle
 				return filepath.SkipDir
 			}
@@ -432,19 +519,19 @@ func getInstalledApps(homeDir string) []installedApp {
 	return apps
 }
 
-// readBundleIdentifier extracts CFBundleIdentifier from an XML Info.plist file.
-// Returns "" if the file cannot be read or is not an XML plist.
-func readBundleIdentifier(plistPath string) string {
+// readBundleInfo extracts CFBundleIdentifier, CFBundleName, and CFBundleDisplayName
+// from an XML Info.plist file. Returns empty strings if the file cannot be read or is binary.
+func readBundleInfo(plistPath string) (bundleID, bundleName, displayName string) {
 	data, err := os.ReadFile(plistPath)
 	if err != nil || bytes.HasPrefix(data, []byte("bplist")) {
-		return ""
+		return "", "", ""
 	}
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	var wantString bool
+	var currentKey string
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return ""
+			return bundleID, bundleName, displayName
 		}
 		start, ok := tok.(xml.StartElement)
 		if !ok {
@@ -454,18 +541,26 @@ func readBundleIdentifier(plistPath string) string {
 		case "key":
 			var keyName string
 			if err := dec.DecodeElement(&keyName, &start); err == nil {
-				wantString = (keyName == "CFBundleIdentifier")
+				currentKey = keyName
 			}
 		case "string":
-			if wantString {
+			if currentKey != "" {
 				var val string
 				if err := dec.DecodeElement(&val, &start); err == nil {
-					return strings.TrimSpace(val)
+					val = strings.TrimSpace(val)
+					switch currentKey {
+					case "CFBundleIdentifier":
+						bundleID = val
+					case "CFBundleName":
+						bundleName = val
+					case "CFBundleDisplayName":
+						displayName = val
+					}
 				}
-				return ""
+				currentKey = ""
 			}
 		default:
-			wantString = false
+			currentKey = ""
 		}
 	}
 }

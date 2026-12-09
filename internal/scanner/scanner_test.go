@@ -82,7 +82,7 @@ func TestExtensionFilter(t *testing.T) {
 	}
 }
 
-func TestReadBundleIdentifier(t *testing.T) {
+func TestReadBundleInfo(t *testing.T) {
 	dir := t.TempDir()
 	plistPath := filepath.Join(dir, "Info.plist")
 	content := `<?xml version="1.0" encoding="UTF-8"?>
@@ -90,6 +90,8 @@ func TestReadBundleIdentifier(t *testing.T) {
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
+	<string>Code</string>
+	<key>CFBundleDisplayName</key>
 	<string>Visual Studio Code</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.microsoft.VSCode</string>
@@ -99,9 +101,50 @@ func TestReadBundleIdentifier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := readBundleIdentifier(plistPath)
-	if got != "com.microsoft.VSCode" {
-		t.Fatalf("readBundleIdentifier() = %q, want %q", got, "com.microsoft.VSCode")
+	id, name, display := readBundleInfo(plistPath)
+	if id != "com.microsoft.VSCode" || name != "Code" || display != "Visual Studio Code" {
+		t.Fatalf("readBundleInfo() = (%q, %q, %q), want (com.microsoft.VSCode, Code, Visual Studio Code)", id, name, display)
+	}
+}
+
+func TestIsDeletedAppData(t *testing.T) {
+	apps := []installedApp{
+		newInstalledApp("Google Chrome", "com.google.Chrome", "Chrome", "Google Chrome"),
+		newInstalledApp("Visual Studio Code", "com.microsoft.VSCode", "Code", "Visual Studio Code"),
+		newInstalledApp("GoLand", "com.jetbrains.goland", "GoLand", ""),
+	}
+	cliTools := map[string]struct{}{
+		"k9s": {},
+	}
+
+	// Active app / vendor / CLI entries must NOT be flagged as deleted
+	notDeleted := []string{
+		"Google",
+		"com.google.Chrome",
+		"com.google.Chrome.plist",
+		"com.google.Chrome.savedState",
+		"Code",
+		"Microsoft",
+		"JetBrains",
+		"k9s",
+		"AddressBook",
+	}
+	for _, entry := range notDeleted {
+		if isDeletedAppData(entry, apps, cliTools) {
+			t.Errorf("expected %q NOT to be flagged as deleted app data", entry)
+		}
+	}
+
+	// Truly uninstalled apps (including uninstalled sibling bundle IDs) SHOULD be flagged
+	deleted := []string{
+		"com.google.GoogleEarthPro",
+		"com.deleted.OldApp",
+		"SomeRemovedApp",
+	}
+	for _, entry := range deleted {
+		if !isDeletedAppData(entry, apps, cliTools) {
+			t.Errorf("expected %q to be flagged as deleted app data", entry)
+		}
 	}
 }
 
