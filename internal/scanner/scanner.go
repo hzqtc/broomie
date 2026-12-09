@@ -23,7 +23,6 @@ const (
 	DevCache           Reason = "Dev Cache"
 	Log                Reason = "Log"
 	Temp               Reason = "Temporary Files"
-	Trash              Reason = "Trash"
 	Installer          Reason = "Installer"
 	MailDownloads      Reason = "Mail Downloads"
 	DeletedAppData     Reason = "Deleted App Data"
@@ -195,18 +194,6 @@ func buildScannerTasks(homeDir string) []scannerTask {
 					sizeFilter(size1M),
 				},
 				reason: Temp,
-			},
-		},
-		{
-			description: "User trash",
-			scanner: &pathScannerWithFilter{
-				paths: []string{
-					filepath.Join(homeDir, ".Trash"),
-				},
-				filters: []filter{
-					sizeFilter(size1K),
-				},
-				reason: Trash,
 			},
 		},
 		{
