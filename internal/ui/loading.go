@@ -54,6 +54,7 @@ func (m *LoadingModel) Progress() *scanner.ScanProgress {
 }
 
 func (m *LoadingModel) StartLoading() tea.Cmd {
+	m.progress.Reset()
 	m.isLoading = true
 	return m.spinner.Tick
 }

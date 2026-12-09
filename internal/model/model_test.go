@@ -113,3 +113,41 @@ func TestTrashConfirmationExecuteAndPartialFailure(t *testing.T) {
 		t.Fatalf("expected failure summary in info panel, got %q", m.selection.View())
 	}
 }
+
+func TestRevealInFinderAndRescan(t *testing.T) {
+	m := InitialModel()
+	var revealed string
+	m.revealFunc = func(p string) error {
+		revealed = p
+		return nil
+	}
+
+	next, _ := m.Update(scanCompleteMsg{results: []*scanner.ScanResult{
+		{Path: "/tmp/big", Size: 5000},
+		{Path: "/tmp/small", Size: 1000},
+	}})
+	m = next.(Model)
+
+	// Press 'o' to reveal highlighted (largest) item
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected reveal cmd on pressing o")
+	}
+	msg := cmd()
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	if revealed != "/tmp/big" {
+		t.Fatalf("expected /tmp/big to be revealed, got %q", revealed)
+	}
+
+	// Press 'R' to rescan
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = next.(Model)
+	if !m.loading.IsLoading() {
+		t.Fatal("expected loading state after pressing R")
+	}
+	if cmd == nil {
+		t.Fatal("expected rescan batch cmd after pressing R")
+	}
+}

@@ -25,6 +25,12 @@ func (t ScanTask) Duration() time.Duration {
 	return time.Since(t.StartTime)
 }
 
+func (p *ScanProgress) Reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tasks = nil
+}
+
 func (p *ScanProgress) AddTask(taskId any, desc string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -5,6 +5,7 @@ import (
 	"broomie/internal/ui"
 	"fmt"
 	"log"
+	"os/exec"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -23,9 +24,13 @@ type trashCompleteMsg struct {
 	failed     int
 }
 
+type revealCompleteMsg struct {
+	path string
+	err  error
+}
+
 type Model struct {
-	Output  []string
-	results []*scanner.ScanResult
+	Output []string
 
 	width           int
 	height          int
@@ -35,13 +40,19 @@ type Model struct {
 	confirmingTrash bool
 	trashing        bool
 	trashFunc       func(string) error
+	revealFunc      func(string) error
 
 	refresh      key.Binding
 	quit         key.Binding
 	quitAndPrint key.Binding
 	trash        key.Binding
+	reveal       key.Binding
 	confirmYes   key.Binding
 	confirmNo    key.Binding
+}
+
+func revealInFinder(path string) error {
+	return exec.Command("open", "-R", path).Run()
 }
 
 func InitialModel() Model {
@@ -50,10 +61,12 @@ func InitialModel() Model {
 		selection:    ui.NewInfoPanelModel(),
 		loading:      ui.NewLoadingModel(),
 		trashFunc:    scanner.MoveToTrash,
+		revealFunc:   revealInFinder,
 		refresh:      key.NewBinding(key.WithKeys("R")),
 		quit:         key.NewBinding(key.WithKeys("q", "ctrl+c")),
 		quitAndPrint: key.NewBinding(key.WithKeys("X")),
 		trash:        key.NewBinding(key.WithKeys("d")),
+		reveal:       key.NewBinding(key.WithKeys("o")),
 		confirmYes:   key.NewBinding(key.WithKeys("y")),
 		confirmNo:    key.NewBinding(key.WithKeys("n", "esc")),
 	}
@@ -91,6 +104,13 @@ func (m Model) trashSelectedCmd(selected []*scanner.ScanResult) tea.Cmd {
 	}
 }
 
+func (m Model) revealCmd(path string) tea.Cmd {
+	revealFn := m.revealFunc
+	return func() tea.Msg {
+		return revealCompleteMsg{path: path, err: revealFn(path)}
+	}
+}
+
 func pluralizeItems(n int) string {
 	if n == 1 {
 		return "item"
@@ -118,9 +138,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 
 	case scanCompleteMsg:
-		m.results = msg.results
-		m.table.SetResults(m.results)
+		m.table.SetResults(msg.results)
+		m.selection.SetSelection(m.table.SelectedResults())
+		m.selection.RefreshDiskUsage()
 		m.loading.StopLoading()
+
+	case revealCompleteMsg:
+		if msg.err != nil {
+			log.Printf("failed to reveal %s in Finder: %v", msg.path, msg.err)
+			m.selection.SetStatus("Failed to reveal in Finder (see ~/Library/Logs/broomie.log)")
+		}
 
 	case trashCompleteMsg:
 		m.trashing = false
@@ -186,6 +213,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.Output = append(m.Output, r.Path)
 			}
 			return m, tea.Quit
+		case key.Matches(msg, m.refresh):
+			m.selection.SetSelection(nil)
+			return m, tea.Batch(m.scan, m.loading.StartLoading())
+		case key.Matches(msg, m.reveal):
+			if r := m.table.HighlightedResult(); r != nil {
+				return m, m.revealCmd(r.Path)
+			}
 		case key.Matches(msg, m.trash):
 			selected := m.table.SelectedResults()
 			if len(selected) > 0 {

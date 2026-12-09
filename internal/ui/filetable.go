@@ -165,6 +165,14 @@ func (m *FileTableModel) SelectedResults() []*scanner.ScanResult {
 	return selected
 }
 
+func (m *FileTableModel) HighlightedResult() *scanner.ScanResult {
+	cursor := m.table.Cursor()
+	if cursor >= 0 && cursor < len(m.results) {
+		return m.results[cursor]
+	}
+	return nil
+}
+
 func (m *FileTableModel) RemovePaths(paths map[string]struct{}) {
 	if len(paths) == 0 {
 		return
