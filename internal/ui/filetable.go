@@ -1,9 +1,9 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"broomie/internal/scanner"
@@ -320,37 +320,32 @@ func (m *FileTableModel) sortPrevColumn() {
 	m.sortRows()
 }
 
-func (m *FileTableModel) sortRows() {
-	switch m.sortColumn {
+func compareResults(a, b *scanner.ScanResult, col column) int {
+	var c int
+	switch col {
 	case colPath:
-		sort.Slice(m.results, func(i, j int) bool {
-			if m.sortDir == sortAsc {
-				return m.results[i].Path < m.results[j].Path
-			}
-			return m.results[i].Path > m.results[j].Path
-		})
+		c = cmp.Compare(a.Path, b.Path)
 	case colDate:
-		sort.Slice(m.results, func(i, j int) bool {
-			if m.sortDir == sortAsc {
-				return m.results[i].ModifiedDate.Before(m.results[j].ModifiedDate)
-			}
-			return m.results[i].ModifiedDate.After(m.results[j].ModifiedDate)
-		})
+		c = a.ModifiedDate.Compare(b.ModifiedDate)
 	case colSize:
-		sort.Slice(m.results, func(i, j int) bool {
-			if m.sortDir == sortAsc {
-				return m.results[i].Size < m.results[j].Size
-			}
-			return m.results[i].Size > m.results[j].Size
-		})
+		c = cmp.Compare(a.Size, b.Size)
 	case colReason:
-		sort.Slice(m.results, func(i, j int) bool {
-			if m.sortDir == sortAsc {
-				return string(m.results[i].Reason) < string(m.results[j].Reason)
-			}
-			return string(m.results[i].Reason) > string(m.results[j].Reason)
-		})
+		c = cmp.Compare(a.Reason, b.Reason)
 	}
+	if c == 0 {
+		return cmp.Compare(a.Path, b.Path)
+	}
+	return c
+}
+
+func (m *FileTableModel) sortRows() {
+	slices.SortStableFunc(m.results, func(a, b *scanner.ScanResult) int {
+		c := compareResults(a, b, m.sortColumn)
+		if m.sortDir == sortDesc {
+			return -c
+		}
+		return c
+	})
 	m.UpdateRows()
 }
 
