@@ -26,18 +26,18 @@ func TestDefaultSortBySizeDesc(t *testing.T) {
 }
 
 func TestRenderStorageBar(t *testing.T) {
-	bar := renderStorageBar(100, 60, 20, 10)
+	bar := renderStorageBar(100, 60, 10, 20, 10)
 	// Strip ANSI styles by counting bar runes directly
 	filled := strings.Count(bar, "▰")
 	empty := strings.Count(bar, "▱")
 	if filled != 6 || empty != 4 {
-		t.Fatalf("renderStorageBar(100, 60, 20, 10) got %d filled and %d empty runes, want 6 and 4", filled, empty)
+		t.Fatalf("renderStorageBar(100, 60, 10, 20, 10) got %d filled and %d empty runes, want 6 and 4", filled, empty)
 	}
 
-	// Small non-zero freeing still renders within total width
-	barSmall := renderStorageBar(1000, 500, 1, 10)
+	// Small non-zero trash and freeing still render within total width
+	barSmall := renderStorageBar(1000, 500, 1, 1, 10)
 	if strings.Count(barSmall, "▰") != 5 || strings.Count(barSmall, "▱") != 5 {
-		t.Fatalf("unexpected rune counts for small freeing: %q", barSmall)
+		t.Fatalf("unexpected rune counts for small trash/freeing: %q", barSmall)
 	}
 
 	// Disk usage helper returns non-zero total on /

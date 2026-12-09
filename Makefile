@@ -9,6 +9,7 @@ RELEASE_NOTE = .release-note.md
 all: build
 
 $(BINARY_NAME): $(SOURCES) .version
+	go mod tidy
 	go build -o $(BINARY_NAME)
 
 build: $(BINARY_NAME)

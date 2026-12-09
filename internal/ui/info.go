@@ -36,6 +36,9 @@ var (
 	usedBarStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#E0E0E0"))
 
+	trashBarStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#E06C75"))
+
 	freeingBarStyle = lipgloss.NewStyle().
 			Foreground(highlightColor)
 
@@ -108,15 +111,18 @@ func computeStorageBarWidth(panelWidth, reservedWidth int) int {
 	return available
 }
 
-func renderStorageBar(total, used, freeing uint64, width int) string {
+func renderStorageBar(total, used, trash, freeing uint64, width int) string {
 	if total == 0 || width <= 0 {
 		return ""
 	}
 	if used > total {
 		used = total
 	}
-	if freeing > used {
-		freeing = used
+	if trash > used {
+		trash = used
+	}
+	if freeing > used-trash {
+		freeing = used - trash
 	}
 
 	usedSlots := int(float64(used) / float64(total) * float64(width))
@@ -127,18 +133,27 @@ func renderStorageBar(total, used, freeing uint64, width int) string {
 		usedSlots = width
 	}
 
+	trashSlots := int(float64(trash) / float64(total) * float64(width))
+	if trash > 0 && trashSlots == 0 {
+		trashSlots = 1
+	}
+	if trashSlots > usedSlots {
+		trashSlots = usedSlots
+	}
+
 	freeingSlots := int(float64(freeing) / float64(total) * float64(width))
 	if freeing > 0 && freeingSlots == 0 {
 		freeingSlots = 1
 	}
-	if freeingSlots > usedSlots {
-		freeingSlots = usedSlots
+	if freeingSlots > usedSlots-trashSlots {
+		freeingSlots = usedSlots - trashSlots
 	}
 
-	remainingUsedSlots := usedSlots - freeingSlots
+	remainingUsedSlots := usedSlots - trashSlots - freeingSlots
 	freeSlots := width - usedSlots
 
 	return usedBarStyle.Render(strings.Repeat("▰", remainingUsedSlots)) +
+		trashBarStyle.Render(strings.Repeat("▰", trashSlots)) +
 		freeingBarStyle.Render(strings.Repeat("▰", freeingSlots)) +
 		freeBarStyle.Render(strings.Repeat("▱", freeSlots))
 }
@@ -178,7 +193,7 @@ func (m InfoPanelModel) View() string {
 
 	trashPart := ""
 	if m.trashSize > 0 {
-		trashPart = fmt.Sprintf(" | Trash: %s", keyStyle.Render(humanize.Bytes(m.trashSize)))
+		trashPart = fmt.Sprintf(" | Trash: %s", trashBarStyle.Render(humanize.Bytes(m.trashSize)))
 	}
 
 	if m.disk.total > 0 {
@@ -193,7 +208,7 @@ func (m InfoPanelModel) View() string {
 			keyStyle.Render(humanize.Bytes(totalSize)),
 		)
 		barWidth := computeStorageBarWidth(m.width, lipgloss.Width(prefix)+lipgloss.Width(suffix))
-		bar := renderStorageBar(m.disk.total, m.disk.used, totalSize, barWidth)
+		bar := renderStorageBar(m.disk.total, m.disk.used, m.trashSize, totalSize, barWidth)
 		sb.WriteString(prefix + bar + suffix + "\n")
 	} else {
 		sb.WriteString(fmt.Sprintf(
