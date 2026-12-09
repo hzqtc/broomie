@@ -14,30 +14,10 @@ func TestParseDuLine(t *testing.T) {
 		wantPath string
 		wantOK   bool
 	}{
-		{
-			name:     "standard line",
-			line:     "1024\t/Users/test/Library/Caches/foo",
-			wantSize: 1024 * 1024,
-			wantPath: "/Users/test/Library/Caches/foo",
-			wantOK:   true,
-		},
-		{
-			name:     "path with spaces",
-			line:     "42\t/Users/test/Library/Application Support/Google Chrome/Cache",
-			wantSize: 42 * 1024,
-			wantPath: "/Users/test/Library/Application Support/Google Chrome/Cache",
-			wantOK:   true,
-		},
-		{
-			name:   "empty line",
-			line:   "",
-			wantOK: false,
-		},
-		{
-			name:   "invalid size",
-			line:   "abc\t/tmp/foo",
-			wantOK: false,
-		},
+		{"standard line", "1024\t/Users/test/Library/Caches/foo", 1024 * 1024, "/Users/test/Library/Caches/foo", true},
+		{"path with spaces", "42\t/Users/test/Library/Application Support/Google Chrome/Cache", 42 * 1024, "/Users/test/Library/Application Support/Google Chrome/Cache", true},
+		{"empty line", "", 0, "", false},
+		{"invalid size", "abc\t/tmp/foo", 0, "", false},
 	}
 
 	for _, tc := range tests {
@@ -82,17 +62,13 @@ func TestExtensionFilter(t *testing.T) {
 	}
 }
 
-func TestReadBundleInfo(t *testing.T) {
+func TestReadBundleIdentifier(t *testing.T) {
 	dir := t.TempDir()
 	plistPath := filepath.Join(dir, "Info.plist")
 	content := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key>
-	<string>Code</string>
-	<key>CFBundleDisplayName</key>
-	<string>Visual Studio Code</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.microsoft.VSCode</string>
 </dict>
@@ -101,49 +77,37 @@ func TestReadBundleInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	id, name, display := readBundleInfo(plistPath)
-	if id != "com.microsoft.VSCode" || name != "Code" || display != "Visual Studio Code" {
-		t.Fatalf("readBundleInfo() = (%q, %q, %q), want (com.microsoft.VSCode, Code, Visual Studio Code)", id, name, display)
+	if got := readBundleIdentifier(plistPath); got != "com.microsoft.VSCode" {
+		t.Fatalf("readBundleIdentifier() = %q, want com.microsoft.VSCode", got)
 	}
 }
 
-func TestIsDeletedAppData(t *testing.T) {
-	apps := []installedApp{
-		newInstalledApp("Google Chrome", "com.google.Chrome", "Chrome", "Google Chrome"),
-		newInstalledApp("Visual Studio Code", "com.microsoft.VSCode", "Code", "Visual Studio Code"),
-		newInstalledApp("GoLand", "com.jetbrains.goland", "GoLand", ""),
-	}
-	cliTools := map[string]struct{}{
-		"k9s": {},
+func TestIsDeletedBundle(t *testing.T) {
+	installed := map[string]struct{}{
+		"com.google.chrome":    {},
+		"com.microsoft.vscode": {},
 	}
 
-	// Active app / vendor / CLI entries must NOT be flagged as deleted
 	notDeleted := []string{
-		"Google",
 		"com.google.Chrome",
-		"com.google.Chrome.plist",
 		"com.google.Chrome.savedState",
-		"Code",
-		"Microsoft",
-		"JetBrains",
-		"k9s",
-		"AddressBook",
+		"com.microsoft.VSCode.helper",
+		"Google", // non-reverse-DNS entries are ignored
 	}
 	for _, entry := range notDeleted {
-		if isDeletedAppData(entry, apps, cliTools) {
-			t.Errorf("expected %q NOT to be flagged as deleted app data", entry)
+		if isDeletedBundle(entry, installed) {
+			t.Errorf("expected %q NOT to be flagged as deleted bundle", entry)
 		}
 	}
 
-	// Truly uninstalled apps (including uninstalled sibling bundle IDs) SHOULD be flagged
 	deleted := []string{
 		"com.google.GoogleEarthPro",
 		"com.deleted.OldApp",
-		"SomeRemovedApp",
+		"com.deleted.OldApp.savedState",
 	}
 	for _, entry := range deleted {
-		if !isDeletedAppData(entry, apps, cliTools) {
-			t.Errorf("expected %q to be flagged as deleted app data", entry)
+		if !isDeletedBundle(entry, installed) {
+			t.Errorf("expected %q to be flagged as deleted bundle", entry)
 		}
 	}
 }
@@ -154,12 +118,10 @@ func TestTargetPathScannerAndSymlinkSkip(t *testing.T) {
 	if err := os.MkdirAll(appCache, 0755); err != nil {
 		t.Fatal(err)
 	}
-	data := make([]byte, 8192)
-	if err := os.WriteFile(filepath.Join(appCache, "blob"), data, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(appCache, "blob"), make([]byte, 8192), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Create a symlink that should be skipped by targetPathScanner
 	symlinkCache := filepath.Join(root, "LinkedApp", "Cache")
 	if err := os.MkdirAll(filepath.Dir(symlinkCache), 0755); err != nil {
 		t.Fatal(err)
@@ -168,19 +130,14 @@ func TestTargetPathScannerAndSymlinkSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &targetPathScanner{
-		patterns: []string{filepath.Join(root, "*", "Cache")},
-		filters:  []filter{sizeFilter(1024)},
-		reason:   AppCache,
+	s := &pathScanner{
+		globTargets: true,
+		paths:       []string{filepath.Join(root, "*", "Cache")},
+		filters:     []filter{sizeFilter(1024)},
+		reason:      AppCache,
 	}
 	results := s.scan()
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result (skipping symlink), got %d: %+v", len(results), results)
-	}
-	if results[0].Path != appCache {
-		t.Fatalf("expected path %q, got %q", appCache, results[0].Path)
-	}
-	if results[0].Size < 4096 {
-		t.Fatalf("expected size >= 4096, got %d", results[0].Size)
+	if len(results) != 1 || results[0].Path != appCache || results[0].Size < 4096 {
+		t.Fatalf("unexpected scan results: %+v", results)
 	}
 }
