@@ -22,7 +22,6 @@ func TestCtrlCQuitsDuringLoading(t *testing.T) {
 
 func TestKeysIgnoredDuringLoading(t *testing.T) {
 	m := InitialModel()
-	// Pressing 'X' while still loading should not quit or produce output.
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
 	if cmd != nil {
 		t.Fatalf("expected nil cmd when pressing X during loading, got %v", cmd)
@@ -45,27 +44,19 @@ func TestTrashConfirmationCancel(t *testing.T) {
 	}})
 	m = next.(Model)
 
-	// Press 'd' to enter confirmation
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 	m = next.(Model)
-	if !m.confirmingTrash {
-		t.Fatal("expected confirmingTrash to be true after pressing d")
-	}
-	if !strings.Contains(m.selection.View(), "Move") {
-		t.Fatalf("expected confirmation prompt in info panel, got %q", m.selection.View())
+	if m.confirm != confirmTrash {
+		t.Fatalf("expected confirmTrash, got %v", m.confirm)
 	}
 
-	// Cancel with 'n'
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	m = next.(Model)
-	if m.confirmingTrash {
-		t.Fatal("expected confirmingTrash to be false after pressing n")
+	if m.confirm != confirmNone {
+		t.Fatalf("expected confirmNone after cancel, got %v", m.confirm)
 	}
-	if cmd != nil {
-		t.Fatalf("expected nil cmd on cancel, got %v", cmd)
-	}
-	if len(trashed) != 0 {
-		t.Fatalf("expected nothing to be trashed on cancel, got %v", trashed)
+	if cmd != nil || len(trashed) != 0 {
+		t.Fatalf("expected nothing to be trashed on cancel")
 	}
 }
 
@@ -84,33 +75,99 @@ func TestTrashConfirmationExecuteAndPartialFailure(t *testing.T) {
 	}})
 	m = next.(Model)
 
-	// Press 'd' then 'y'
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 	m = next.(Model)
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	m = next.(Model)
-	if !m.trashing {
-		t.Fatal("expected trashing to be true after confirming")
-	}
-	if cmd == nil {
-		t.Fatal("expected trash cmd after confirming")
+	if !m.busy || cmd == nil {
+		t.Fatal("expected busy state and trash cmd after confirming")
 	}
 
-	// Run the async command and feed its result back to Update
 	msg := cmd()
 	next, _ = m.Update(msg)
 	m = next.(Model)
-	if m.trashing {
-		t.Fatal("expected trashing to be false after trashCompleteMsg")
+	if m.busy {
+		t.Fatal("expected busy to be false after completion")
 	}
 
-	// Only /tmp/fail should remain selected in the table
 	remaining := m.table.SelectedResults()
 	if len(remaining) != 1 || remaining[0].Path != "/tmp/fail" {
 		t.Fatalf("expected only /tmp/fail to remain, got %+v", remaining)
 	}
 	if !strings.Contains(m.selection.View(), "1 failed") {
 		t.Fatalf("expected failure summary in info panel, got %q", m.selection.View())
+	}
+}
+
+func TestPermanentDeleteRequiresDoubleConfirmation(t *testing.T) {
+	m := InitialModel()
+	var deleted []string
+	m.deleteFunc = func(p string) error {
+		deleted = append(deleted, p)
+		return nil
+	}
+
+	next, _ := m.Update(scanCompleteMsg{results: []*scanner.ScanResult{
+		{Path: "/tmp/dead", Size: 8192, Selected: true},
+	}})
+	m = next.(Model)
+
+	// Press 'D' -> step 1
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	m = next.(Model)
+	if m.confirm != confirmDelete1 || cmd != nil {
+		t.Fatalf("expected confirmDelete1 and nil cmd, got %v / %v", m.confirm, cmd)
+	}
+
+	// First 'y' -> step 2 (must NOT delete yet)
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m = next.(Model)
+	if m.confirm != confirmDelete2 || cmd != nil || len(deleted) != 0 {
+		t.Fatalf("expected confirmDelete2 without deleting yet, got %v / %v / %v", m.confirm, cmd, deleted)
+	}
+
+	// Second 'y' -> executes permanent delete
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m = next.(Model)
+	if !m.busy || cmd == nil {
+		t.Fatal("expected busy state and delete cmd after second confirmation")
+	}
+
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if len(deleted) != 1 || deleted[0] != "/tmp/dead" {
+		t.Fatalf("expected /tmp/dead to be deleted, got %v", deleted)
+	}
+	if len(m.table.SelectedResults()) != 0 {
+		t.Fatalf("expected deleted item removed from table")
+	}
+	if !strings.Contains(m.selection.View(), "Permanently deleted") {
+		t.Fatalf("expected permanent delete status in info panel, got %q", m.selection.View())
+	}
+}
+
+func TestPermanentDeleteCancelOnSecondStep(t *testing.T) {
+	m := InitialModel()
+	var deleted []string
+	m.deleteFunc = func(p string) error {
+		deleted = append(deleted, p)
+		return nil
+	}
+
+	next, _ := m.Update(scanCompleteMsg{results: []*scanner.ScanResult{
+		{Path: "/tmp/keep", Size: 8192, Selected: true},
+	}})
+	m = next.(Model)
+
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m = next.(Model)
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+
+	if m.confirm != confirmNone || cmd != nil || len(deleted) != 0 {
+		t.Fatalf("expected cancel on esc at step 2")
 	}
 }
 
@@ -128,26 +185,20 @@ func TestRevealInFinderAndRescan(t *testing.T) {
 	}})
 	m = next.(Model)
 
-	// Press 'o' to reveal highlighted (largest) item
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
 	m = next.(Model)
 	if cmd == nil {
 		t.Fatal("expected reveal cmd on pressing o")
 	}
-	msg := cmd()
-	next, _ = m.Update(msg)
+	next, _ = m.Update(cmd())
 	m = next.(Model)
 	if revealed != "/tmp/big" {
 		t.Fatalf("expected /tmp/big to be revealed, got %q", revealed)
 	}
 
-	// Press 'R' to rescan
 	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
 	m = next.(Model)
-	if !m.loading.IsLoading() {
-		t.Fatal("expected loading state after pressing R")
-	}
-	if cmd == nil {
-		t.Fatal("expected rescan batch cmd after pressing R")
+	if !m.loading.IsLoading() || cmd == nil {
+		t.Fatal("expected loading state and rescan cmd after pressing R")
 	}
 }

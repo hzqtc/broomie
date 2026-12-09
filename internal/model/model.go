@@ -5,6 +5,7 @@ import (
 	"broomie/internal/ui"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -14,12 +15,22 @@ import (
 	"github.com/dustin/go-humanize"
 )
 
+type confirmState int
+
+const (
+	confirmNone confirmState = iota
+	confirmTrash
+	confirmDelete1
+	confirmDelete2
+)
+
 type scanCompleteMsg struct {
 	results []*scanner.ScanResult
 }
 
-type trashCompleteMsg struct {
-	trashed    map[string]struct{}
+type removeCompleteMsg struct {
+	permanent  bool
+	removed    map[string]struct{}
 	freedBytes uint64
 	failed     int
 }
@@ -32,23 +43,25 @@ type revealCompleteMsg struct {
 type Model struct {
 	Output []string
 
-	width           int
-	height          int
-	table           ui.FileTableModel
-	selection       ui.InfoPanelModel
-	loading         ui.LoadingModel
-	confirmingTrash bool
-	trashing        bool
-	trashFunc       func(string) error
-	revealFunc      func(string) error
+	width      int
+	height     int
+	table      ui.FileTableModel
+	selection  ui.InfoPanelModel
+	loading    ui.LoadingModel
+	confirm    confirmState
+	busy       bool
+	trashFunc  func(string) error
+	deleteFunc func(string) error
+	revealFunc func(string) error
 
-	refresh      key.Binding
-	quit         key.Binding
-	quitAndPrint key.Binding
-	trash        key.Binding
-	reveal       key.Binding
-	confirmYes   key.Binding
-	confirmNo    key.Binding
+	refresh         key.Binding
+	quit            key.Binding
+	quitAndPrint    key.Binding
+	trash           key.Binding
+	deletePermanent key.Binding
+	reveal          key.Binding
+	confirmYes      key.Binding
+	confirmNo       key.Binding
 }
 
 func revealInFinder(path string) error {
@@ -57,18 +70,20 @@ func revealInFinder(path string) error {
 
 func InitialModel() Model {
 	return Model{
-		table:        ui.NewFileTableModel(),
-		selection:    ui.NewInfoPanelModel(),
-		loading:      ui.NewLoadingModel(),
-		trashFunc:    scanner.MoveToTrash,
-		revealFunc:   revealInFinder,
-		refresh:      key.NewBinding(key.WithKeys("R")),
-		quit:         key.NewBinding(key.WithKeys("q", "ctrl+c")),
-		quitAndPrint: key.NewBinding(key.WithKeys("X")),
-		trash:        key.NewBinding(key.WithKeys("d")),
-		reveal:       key.NewBinding(key.WithKeys("o")),
-		confirmYes:   key.NewBinding(key.WithKeys("y")),
-		confirmNo:    key.NewBinding(key.WithKeys("n", "esc")),
+		table:           ui.NewFileTableModel(),
+		selection:       ui.NewInfoPanelModel(),
+		loading:         ui.NewLoadingModel(),
+		trashFunc:       scanner.MoveToTrash,
+		deleteFunc:      os.RemoveAll,
+		revealFunc:      revealInFinder,
+		refresh:         key.NewBinding(key.WithKeys("R")),
+		quit:            key.NewBinding(key.WithKeys("q", "ctrl+c")),
+		quitAndPrint:    key.NewBinding(key.WithKeys("X")),
+		trash:           key.NewBinding(key.WithKeys("d")),
+		deletePermanent: key.NewBinding(key.WithKeys("D")),
+		reveal:          key.NewBinding(key.WithKeys("o")),
+		confirmYes:      key.NewBinding(key.WithKeys("y")),
+		confirmNo:       key.NewBinding(key.WithKeys("n", "esc")),
 	}
 }
 
@@ -81,23 +96,29 @@ func (m *Model) scan() tea.Msg {
 	return scanCompleteMsg{results: r}
 }
 
-func (m Model) trashSelectedCmd(selected []*scanner.ScanResult) tea.Cmd {
-	trashFn := m.trashFunc
+func (m Model) removeSelectedCmd(selected []*scanner.ScanResult, permanent bool) tea.Cmd {
+	fn := m.trashFunc
+	action := "move to Trash"
+	if permanent {
+		fn = m.deleteFunc
+		action = "permanently delete"
+	}
 	return func() tea.Msg {
-		trashed := make(map[string]struct{}, len(selected))
+		removed := make(map[string]struct{}, len(selected))
 		var freedBytes uint64
 		var failed int
 		for _, r := range selected {
-			if err := trashFn(r.Path); err != nil {
-				log.Printf("failed to move %s to Trash: %v", r.Path, err)
+			if err := fn(r.Path); err != nil {
+				log.Printf("failed to %s %s: %v", action, r.Path, err)
 				failed++
 				continue
 			}
-			trashed[r.Path] = struct{}{}
+			removed[r.Path] = struct{}{}
 			freedBytes += r.Size
 		}
-		return trashCompleteMsg{
-			trashed:    trashed,
+		return removeCompleteMsg{
+			permanent:  permanent,
+			removed:    removed,
 			freedBytes: freedBytes,
 			failed:     failed,
 		}
@@ -116,6 +137,14 @@ func pluralizeItems(n int) string {
 		return "item"
 	}
 	return "items"
+}
+
+func totalSelectedSize(selected []*scanner.ScanResult) uint64 {
+	var total uint64
+	for _, r := range selected {
+		total += r.Size
+	}
+	return total
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -149,26 +178,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selection.SetStatus("Failed to reveal in Finder (see ~/Library/Logs/broomie.log)")
 		}
 
-	case trashCompleteMsg:
-		m.trashing = false
-		m.table.RemovePaths(msg.trashed)
+	case removeCompleteMsg:
+		m.busy = false
+		m.table.RemovePaths(msg.removed)
 		m.selection.SetSelection(m.table.SelectedResults())
 		m.selection.RefreshDiskUsage()
 
-		trashedCount := len(msg.trashed)
+		removedCount := len(msg.removed)
+		verb := "Moved"
+		dest := " to Trash"
+		if msg.permanent {
+			verb = "Permanently deleted"
+			dest = ""
+		}
+
 		if msg.failed == 0 {
 			m.selection.SetStatus(fmt.Sprintf(
-				"Moved %s %s (%s) to Trash",
-				ui.FormatKey(fmt.Sprintf("%d", trashedCount)),
-				pluralizeItems(trashedCount),
+				"%s %s %s (%s)%s",
+				verb,
+				ui.FormatKey(fmt.Sprintf("%d", removedCount)),
+				pluralizeItems(removedCount),
 				ui.FormatKey(humanize.Bytes(msg.freedBytes)),
+				dest,
 			))
 		} else {
-			total := trashedCount + msg.failed
+			total := removedCount + msg.failed
 			m.selection.SetStatus(fmt.Sprintf(
-				"Moved %s/%d items to Trash (%d failed — see ~/Library/Logs/broomie.log)",
-				ui.FormatKey(fmt.Sprintf("%d", trashedCount)),
+				"%s %s/%d items%s (%d failed — see ~/Library/Logs/broomie.log)",
+				verb,
+				ui.FormatKey(fmt.Sprintf("%d", removedCount)),
 				total,
+				dest,
 				msg.failed,
 			))
 		}
@@ -177,28 +217,52 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key.Matches(msg, m.quit) {
 			return m, tea.Quit
 		}
-		if m.loading.IsLoading() || m.trashing {
+		if m.loading.IsLoading() || m.busy {
 			return m, nil
 		}
 
-		if m.confirmingTrash {
+		if m.confirm != confirmNone {
 			switch {
 			case key.Matches(msg, m.confirmYes):
 				selected := m.table.SelectedResults()
-				m.confirmingTrash = false
 				if len(selected) == 0 {
+					m.confirm = confirmNone
 					m.selection.SetStatus("")
 					return m, nil
 				}
-				m.trashing = true
-				m.selection.SetStatus(fmt.Sprintf(
-					"Moving %s %s to Trash...",
-					ui.FormatKey(fmt.Sprintf("%d", len(selected))),
-					pluralizeItems(len(selected)),
-				))
-				return m, m.trashSelectedCmd(selected)
+				switch m.confirm {
+				case confirmTrash:
+					m.confirm = confirmNone
+					m.busy = true
+					m.selection.SetStatus(fmt.Sprintf(
+						"Moving %s %s to Trash...",
+						ui.FormatKey(fmt.Sprintf("%d", len(selected))),
+						pluralizeItems(len(selected)),
+					))
+					return m, m.removeSelectedCmd(selected, false)
+				case confirmDelete1:
+					m.confirm = confirmDelete2
+					m.selection.SetStatus(fmt.Sprintf(
+						"Confirm again: PERMANENTLY delete %s %s (%s)? %s DELETE | %s cancel",
+						ui.FormatKey(fmt.Sprintf("%d", len(selected))),
+						pluralizeItems(len(selected)),
+						ui.FormatKey(humanize.Bytes(totalSelectedSize(selected))),
+						ui.FormatKey("y"),
+						ui.FormatKey("n/esc"),
+					))
+					return m, nil
+				case confirmDelete2:
+					m.confirm = confirmNone
+					m.busy = true
+					m.selection.SetStatus(fmt.Sprintf(
+						"Permanently deleting %s %s...",
+						ui.FormatKey(fmt.Sprintf("%d", len(selected))),
+						pluralizeItems(len(selected)),
+					))
+					return m, m.removeSelectedCmd(selected, true)
+				}
 			case key.Matches(msg, m.confirmNo):
-				m.confirmingTrash = false
+				m.confirm = confirmNone
 				m.selection.SetStatus("")
 			}
 			return m, nil
@@ -223,16 +287,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case key.Matches(msg, m.trash):
 			selected := m.table.SelectedResults()
 			if len(selected) > 0 {
-				var totalSize uint64
-				for _, r := range selected {
-					totalSize += r.Size
-				}
-				m.confirmingTrash = true
+				m.confirm = confirmTrash
 				m.selection.SetStatus(fmt.Sprintf(
 					"Move %s %s (%s) to Trash? %s yes | %s cancel",
 					ui.FormatKey(fmt.Sprintf("%d", len(selected))),
 					pluralizeItems(len(selected)),
-					ui.FormatKey(humanize.Bytes(totalSize)),
+					ui.FormatKey(humanize.Bytes(totalSelectedSize(selected))),
+					ui.FormatKey("y"),
+					ui.FormatKey("n/esc"),
+				))
+			}
+		case key.Matches(msg, m.deletePermanent):
+			selected := m.table.SelectedResults()
+			if len(selected) > 0 {
+				m.confirm = confirmDelete1
+				m.selection.SetStatus(fmt.Sprintf(
+					"Permanently delete %s %s (%s)? Cannot be undone! %s continue | %s cancel",
+					ui.FormatKey(fmt.Sprintf("%d", len(selected))),
+					pluralizeItems(len(selected)),
+					ui.FormatKey(humanize.Bytes(totalSelectedSize(selected))),
 					ui.FormatKey("y"),
 					ui.FormatKey("n/esc"),
 				))
