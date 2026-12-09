@@ -72,3 +72,19 @@ func TestSmallTerminalDimensions(t *testing.T) {
 		}
 	}
 }
+
+func TestShortenHome(t *testing.T) {
+	home := "/Users/alice"
+	if got := shortenHome("/Users/alice/Library/Caches/foo", home); got != "~/Library/Caches/foo" {
+		t.Fatalf("got %q, want ~/Library/Caches/foo", got)
+	}
+	if got := shortenHome("/Users/alice", home); got != "~" {
+		t.Fatalf("got %q, want ~", got)
+	}
+	if got := shortenHome("/Users/alice2/foo", home); got != "/Users/alice2/foo" {
+		t.Fatalf("prefix mismatch should not shorten: got %q", got)
+	}
+	if got := shortenHome("/private/tmp/bar", home); got != "/private/tmp/bar" {
+		t.Fatalf("non-home path should stay unchanged: got %q", got)
+	}
+}

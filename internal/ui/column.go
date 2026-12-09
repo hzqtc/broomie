@@ -2,6 +2,8 @@ package ui
 
 import (
 	"broomie/internal/scanner"
+	"os"
+	"strings"
 
 	"github.com/dustin/go-humanize"
 )
@@ -24,6 +26,27 @@ var colWidthMap = map[column]int{
 	colSize:     8,
 	colDate:     15,
 	colReason:   20,
+}
+
+var userHomeDir = func() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return home
+}()
+
+func shortenHome(path, homeDir string) string {
+	if homeDir == "" {
+		return path
+	}
+	if path == homeDir {
+		return "~"
+	}
+	if rest, ok := strings.CutPrefix(path, homeDir+string(os.PathSeparator)); ok {
+		return "~" + string(os.PathSeparator) + rest
+	}
+	return path
 }
 
 func (c column) String() string {
@@ -68,11 +91,10 @@ func (c column) getColumnData(sr *scanner.ScanResult) string {
 	case colSelected:
 		if sr.Selected {
 			return ""
-		} else {
-			return ""
 		}
+		return ""
 	case colPath:
-		return sr.Path
+		return shortenHome(sr.Path, userHomeDir)
 	case colSize:
 		return humanize.Bytes(sr.Size)
 	case colDate:
